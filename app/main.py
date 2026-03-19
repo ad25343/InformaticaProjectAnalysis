@@ -4,19 +4,24 @@ InformaticaProjectAnalysis — FastAPI application.
 Entry point: python -m app.main
 """
 
-from __future__ import annotations
-
 import logging
-import os
+import queue
+import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.backend.agents.config_parser import ConfigParseError, parse_project_config
+from app.backend.agents.config_parser import ConfigParseError
+from app.backend.config import settings
 from app.backend.db import database as db
 from app.backend.models.schemas import (
     GroupNoteRequest,
@@ -36,32 +41,79 @@ _FRONTEND_DIR = _APP_DIR / "frontend"
 # Logging
 # ---------------------------------------------------------------------------
 
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
-    level=LOG_LEVEL,
+    level=settings.log_level.upper(),
     format="%(asctime)s %(levelname)-8s %(name)s — %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
+# SSE progress queues  (job_id → stdlib queue, populated by worker thread)
+# ---------------------------------------------------------------------------
+
+_progress_queues: dict[str, queue.Queue] = {}
+
+# ---------------------------------------------------------------------------
 # App setup
 # ---------------------------------------------------------------------------
 
+orchestrator = AnalysisOrchestrator()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()
+    logger.info("Database initialized")
+    if settings.watcher_enabled:
+        import asyncio
+        from app.backend.watcher import run_watcher_loop
+        asyncio.create_task(
+            run_watcher_loop(orchestrator, settings.watcher_dir, settings.watcher_poll_interval_secs)
+        )
+        logger.info("Watcher started on %s", settings.watcher_dir)
+    yield
+
+
 app = FastAPI(
     title="InformaticaProjectAnalysis",
-    version="0.2.0",
+    version="0.3.0",
     description="Informatica PowerCenter project analysis and pattern grouping tool",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Tighten in production
+    allow_origins=settings.cors_origins or ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-orchestrator = AnalysisOrchestrator()
+
+# ---------------------------------------------------------------------------
+# Security headers middleware
+# ---------------------------------------------------------------------------
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        if settings.https_mode:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting
+# ---------------------------------------------------------------------------
+
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +122,17 @@ orchestrator = AnalysisOrchestrator()
 
 class FolderRequest(BaseModel):
     config_path: str
+    previous_job_id: str | None = None
+
+
+class TriggerRequest(BaseModel):
+    project_name: str
+    source_type: str = "folder"
+    source_location: str
+    source_branch: str | None = None
+    include_globs: list[str] = []
+    exclude_globs: list[str] = []
+    previous_job_id: str | None = None
 
 
 class JobSummary(BaseModel):
@@ -83,13 +146,13 @@ class JobSummary(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Startup
+# Auth dependency
 # ---------------------------------------------------------------------------
 
-@app.on_event("startup")
-def on_startup():
-    db.init_db()
-    logger.info("Database initialized")
+def verify_api_key(x_api_key: str = Header(default="")) -> None:
+    """Check X-API-Key header when settings.api_key is non-empty."""
+    if settings.api_key and not secrets.compare_digest(x_api_key, settings.api_key):
+        raise HTTPException(status_code=403, detail="Invalid API key")
 
 
 # ---------------------------------------------------------------------------
@@ -102,29 +165,136 @@ def health():
 
 
 @app.post("/api/projects/folder")
-def start_analysis_from_folder(request: FolderRequest):
-    """Start analysis from a project config YAML file path."""
+@limiter.limit("10/minute")
+def start_analysis_from_folder(request: Request, body: FolderRequest, _auth=None):
+    """Start analysis from a project config YAML file path (async via SSE)."""
+    import asyncio
+    _auth = verify_api_key(request.headers.get("x-api-key", ""))
+
+    # Validate path
+    if ".." in body.config_path:
+        raise HTTPException(status_code=400, detail="Invalid config path")
+
     try:
-        job = orchestrator.create_job_from_yaml(request.config_path)
+        job = orchestrator.create_job_from_yaml(body.config_path)
     except ConfigParseError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    # Run analysis (synchronous for v0.1.0; async in later versions)
-    try:
-        orchestrator.run_analysis(job.job_id)
-    except Exception as e:
-        logger.error("Analysis failed: %s", e)
-        # Job status already set to FAILED by orchestrator
+    # Copy preserved overrides from previous job if requested
+    if body.previous_job_id:
+        prev = orchestrator.get_job(body.previous_job_id)
+        if prev and prev.preserved_overrides:
+            job.preserved_overrides = list(prev.preserved_overrides)
+            orchestrator._persist(job)
 
-    # Re-fetch from DB to get final state
-    job = orchestrator.get_job(job.job_id)
-    return _job_summary(job)
+    # Start analysis in a background thread and set up SSE queue
+    q: queue.Queue = queue.Queue()
+    _progress_queues[job.job_id] = q
+    loop = asyncio.get_event_loop()
+    loop.run_in_executor(None, orchestrator.run_analysis_with_progress, job.job_id, q)
+
+    return _job_summary(orchestrator.get_job(job.job_id))
+
+
+@app.post("/api/projects/trigger")
+@limiter.limit("10/minute")
+def trigger_analysis(request: Request, body: TriggerRequest):
+    """Trigger analysis with inline config (CI/CD use)."""
+    import asyncio
+    from app.backend.models.schemas import (
+        AnalysisSettings, OutputConfig, ProjectConfig, ProjectScope, ProjectSource, ReviewConfig,
+    )
+    verify_api_key(request.headers.get("x-api-key", ""))
+
+    if ".." in body.source_location:
+        raise HTTPException(status_code=400, detail="Invalid source location")
+
+    source = ProjectSource(type=body.source_type, location=body.source_location, branch=body.source_branch)
+    scope = ProjectScope()
+    if body.include_globs:
+        scope.mappings.include = body.include_globs
+    if body.exclude_globs:
+        scope.mappings.exclude = body.exclude_globs
+
+    config = ProjectConfig(
+        project=ProjectConfig.ProjectMeta(name=body.project_name),
+        source=source,
+        scope=scope,
+        analysis=AnalysisSettings(),
+        review=ReviewConfig(),
+        output=OutputConfig(),
+    )
+
+    job = orchestrator.create_job(config)
+
+    if body.previous_job_id:
+        prev = orchestrator.get_job(body.previous_job_id)
+        if prev and prev.preserved_overrides:
+            job.preserved_overrides = list(prev.preserved_overrides)
+            orchestrator._persist(job)
+
+    q: queue.Queue = queue.Queue()
+    _progress_queues[job.job_id] = q
+    loop = asyncio.get_event_loop()
+    loop.run_in_executor(None, orchestrator.run_analysis_with_progress, job.job_id, q)
+
+    return _job_summary(orchestrator.get_job(job.job_id))
+
+
+@app.post("/api/projects/zip")
+@limiter.limit("5/minute")
+async def start_analysis_from_zip(request: Request):
+    """Upload a ZIP file and start analysis."""
+    import asyncio
+    from fastapi import UploadFile
+    from app.backend.models.schemas import (
+        AnalysisSettings, OutputConfig, ProjectConfig, ProjectScope, ProjectSource, ReviewConfig,
+    )
+    verify_api_key(request.headers.get("x-api-key", ""))
+
+    form = await request.form()
+    file: UploadFile = form.get("file")
+    project_name: str = form.get("project_name", "uploaded_project")
+
+    if file is None:
+        raise HTTPException(status_code=400, detail="No file uploaded")
+
+    # Size check
+    max_bytes = settings.max_upload_size_mb * 1024 * 1024
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"File exceeds {settings.max_upload_size_mb} MB limit")
+
+    # Save ZIP
+    import uuid
+    upload_dir = Path(settings.output_dir) / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = upload_dir / f"{uuid.uuid4().hex}.zip"
+    zip_path.write_bytes(content)
+
+    source = ProjectSource(type="zip", location=str(zip_path))
+    config = ProjectConfig(
+        project=ProjectConfig.ProjectMeta(name=project_name),
+        source=source,
+        scope=ProjectScope(),
+        analysis=AnalysisSettings(),
+        review=ReviewConfig(),
+        output=OutputConfig(),
+    )
+
+    job = orchestrator.create_job(config)
+    q: queue.Queue = queue.Queue()
+    _progress_queues[job.job_id] = q
+    loop = asyncio.get_event_loop()
+    loop.run_in_executor(None, orchestrator.run_analysis_with_progress, job.job_id, q)
+
+    return _job_summary(orchestrator.get_job(job.job_id))
 
 
 @app.get("/api/projects")
-def list_projects():
-    """List all analysis jobs."""
-    rows = orchestrator.list_jobs()
+def list_projects(limit: int = Query(default=50, ge=1, le=500), offset: int = Query(default=0, ge=0)):
+    """List all analysis jobs (paginated)."""
+    rows = orchestrator.list_jobs(limit=limit, offset=offset)
     return [
         JobSummary(
             job_id=r["job_id"],
@@ -148,9 +318,37 @@ def get_project(job_id: str):
     return _job_summary(job)
 
 
+@app.get("/api/projects/{job_id}/progress")
+async def stream_progress(job_id: str):
+    """SSE endpoint streaming analysis progress events."""
+    import asyncio
+    import json as _json
+
+    async def _gen():
+        loop = asyncio.get_event_loop()
+        q = _progress_queues.get(job_id)
+        if q is None:
+            # Job either already done or never started with SSE
+            yield f"data: {_json.dumps({'phase': 0, 'step': 'done', 'message': 'No active stream', 'pct': 100})}\n\n"
+            return
+        while True:
+            try:
+                msg = await loop.run_in_executor(None, q.get, True, 30.0)
+            except Exception:
+                break
+            if msg is None:
+                break
+            yield f"data: {_json.dumps(msg)}\n\n"
+        _progress_queues.pop(job_id, None)
+
+    return StreamingResponse(_gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @app.get("/api/projects/{job_id}/strategy.json")
 def get_strategy_json(job_id: str):
-    """Download strategy JSON."""
+    """Download strategy JSON (streams for large payloads)."""
+    import json as _json
     job = orchestrator.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -161,7 +359,31 @@ def get_strategy_json(job_id: str):
             detail=f"Strategy not yet generated. Job status: {job.status}",
         )
 
-    return JSONResponse(content=job.strategy.model_dump())
+    content = job.strategy.model_dump()
+    json_bytes = _json.dumps(content).encode()
+    if len(json_bytes) > 1_000_000:
+        return StreamingResponse(iter([json_bytes]), media_type="application/json")
+    return JSONResponse(content=content)
+
+
+@app.get("/api/projects/{job_id}/strategy.pdf")
+def get_strategy_pdf(job_id: str):
+    """Download strategy as PDF report."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    if job.strategy is None:
+        raise HTTPException(status_code=400, detail=f"Strategy not yet generated. Job status: {job.status}")
+
+    from app.backend.agents.pdf_generator import generate_strategy_pdf
+
+    buf = generate_strategy_pdf(job)
+    filename = f"{job.project_name}_strategy.pdf"
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/projects/{job_id}/strategy.xlsx")
@@ -288,6 +510,32 @@ def add_group_note(job_id: str, group_id: str, request: GroupNoteRequest):
     raise HTTPException(status_code=404, detail=f"Group not found: {group_id}")
 
 
+@app.get("/api/projects/{job_id}/diff")
+def get_diff_report(job_id: str):
+    """Get diff report comparing this job to the previous run for the same project."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return {"diff_report": job.diff_report}
+
+
+@app.get("/api/projects/{job_id}/artifacts")
+def get_artifacts(job_id: str):
+    """List available download artifacts for a job."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    artifacts = []
+    if job.strategy is not None:
+        base = f"/api/projects/{job_id}"
+        artifacts = [
+            {"name": "strategy.json", "url": f"{base}/strategy.json", "media_type": "application/json"},
+            {"name": "strategy.xlsx", "url": f"{base}/strategy.xlsx", "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+            {"name": "strategy.pdf", "url": f"{base}/strategy.pdf", "media_type": "application/pdf"},
+        ]
+    return {"artifacts": artifacts}
+
+
 @app.get("/api/audit")
 def get_audit_trail(job_id: str | None = Query(default=None)):
     """Audit trail of review decisions and overrides."""
@@ -330,15 +578,11 @@ def _job_summary(job) -> dict:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", "8090"))
-    host = os.getenv("HOST", "127.0.0.1")
-
-    logger.info("Starting InformaticaProjectAnalysis on %s:%d", host, port)
-
+    logger.info("Starting InformaticaProjectAnalysis on %s:%d", settings.host, settings.port)
     uvicorn.run(
         "app.main:app",
-        host=host,
-        port=port,
+        host=settings.host,
+        port=settings.port,
         reload=True,
-        log_level=LOG_LEVEL.lower(),
+        log_level=settings.log_level.lower(),
     )
