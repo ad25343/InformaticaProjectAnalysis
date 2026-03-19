@@ -115,6 +115,22 @@ def init_db() -> None:
                 created_at   TEXT NOT NULL
             )
         """)
+        # v1.6: users table for persona-based authentication
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id       TEXT PRIMARY KEY,
+                username      TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL DEFAULT '',
+                role          TEXT NOT NULL DEFAULT 'ANALYST',
+                display_name  TEXT NOT NULL DEFAULT '',
+                is_active     INTEGER NOT NULL DEFAULT 1,
+                created_at    TEXT NOT NULL,
+                last_login_at TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)"
+        )
     logger.info("Database initialized at %s", _DB_PATH)
 
 
@@ -244,3 +260,122 @@ def upsert_cached_parse(
                VALUES (?, ?, ?, ?)""",
             (file_hash, mapping_name, result_json, created_at),
         )
+
+
+# ---------------------------------------------------------------------------
+# User CRUD (v1.6)
+# ---------------------------------------------------------------------------
+
+def _row_to_user(row: sqlite3.Row) -> "User":  # noqa: F821 — imported at call sites
+    """Convert a sqlite3.Row from the users table to a User schema object."""
+    from app.backend.models.schemas import User, UserRole  # noqa: PLC0415
+    return User(
+        user_id=row["user_id"],
+        username=row["username"],
+        password_hash=row["password_hash"],
+        role=UserRole(row["role"]),
+        display_name=row["display_name"],
+        is_active=bool(row["is_active"]),
+        created_at=row["created_at"],
+        last_login_at=row["last_login_at"],
+    )
+
+
+def create_user(
+    user_id: str,
+    username: str,
+    password_hash: str,
+    role: str,
+    display_name: str,
+    created_at: str,
+) -> None:
+    """Insert a new user. Raises sqlite3.IntegrityError if username already exists."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO users
+               (user_id, username, password_hash, role, display_name,
+                is_active, created_at, last_login_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?, '')""",
+            (user_id, username.lower(), password_hash, role, display_name, created_at),
+        )
+
+
+def get_user(user_id: str):
+    """Fetch a user by ID. Returns User schema object or None."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    return _row_to_user(row) if row else None
+
+
+def get_user_by_username(username: str):
+    """Fetch a user by username (case-insensitive). Returns User or None."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE username = ?", (username.lower(),)
+        ).fetchone()
+    return _row_to_user(row) if row else None
+
+
+def list_users() -> list:
+    """List all users ordered by created_at."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM users ORDER BY created_at ASC"
+        ).fetchall()
+    return [_row_to_user(r) for r in rows]
+
+
+def update_user(
+    user_id: str,
+    *,
+    role: str | None = None,
+    display_name: str | None = None,
+    is_active: bool | None = None,
+    password_hash: str | None = None,
+) -> bool:
+    """Update mutable user fields. Returns True if a row was updated."""
+    updates: list[str] = []
+    params: list[Any] = []
+
+    if role is not None:
+        updates.append("role = ?")
+        params.append(role)
+    if display_name is not None:
+        updates.append("display_name = ?")
+        params.append(display_name)
+    if is_active is not None:
+        updates.append("is_active = ?")
+        params.append(1 if is_active else 0)
+    if password_hash is not None:
+        updates.append("password_hash = ?")
+        params.append(password_hash)
+
+    if not updates:
+        return False
+
+    params.append(user_id)
+    with _connect() as conn:
+        cursor = conn.execute(
+            f"UPDATE users SET {', '.join(updates)} WHERE user_id = ?",
+            params,
+        )
+        return cursor.rowcount > 0
+
+
+def touch_user_login(user_id: str) -> None:
+    """Update last_login_at to now."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET last_login_at = ? WHERE user_id = ?",
+            (now, user_id),
+        )
+
+
+def count_users() -> int:
+    """Return total number of user records."""
+    with _connect() as conn:
+        row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
+    return row[0] if row else 0
