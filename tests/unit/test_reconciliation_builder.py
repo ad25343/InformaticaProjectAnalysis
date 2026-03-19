@@ -11,17 +11,14 @@ Tests cover:
 """
 from __future__ import annotations
 
-import re
 from io import BytesIO
 
-import pytest
 
 from app.backend.agents.reconciliation_builder import (
     _build_mapping_reconciliation,
     _build_suggested_sql,
     _infer_join_keys,
     _infer_null_checks,
-    _infer_column_checks,
     build_reconciliation_manifest,
 )
 from app.backend.models.schemas import (
@@ -31,7 +28,6 @@ from app.backend.models.schemas import (
     GroupMember,
     MappingDef,
     MappingParseResult,
-    MappingSpine,
     PatternGroup,
     ProjectConfig,
     ProjectSource,
@@ -41,7 +37,6 @@ from app.backend.models.schemas import (
     TargetDef,
     TargetField,
     TransformationDef,
-    UniqueMapping,
 )
 
 

@@ -501,7 +501,7 @@ class AnalysisOrchestrator:
     # ------------------------------------------------------------------
 
     def _apply_preserved_overrides(self, job: AnalysisJob) -> None:
-        """Re-apply CONFIRM/INDIVIDUALIZE overrides from a previous run."""
+        """Re-apply CONFIRM / MOVE / INDIVIDUALIZE overrides from a previous run."""
         if not job.preserved_overrides:
             return
         applied = 0
@@ -509,7 +509,7 @@ class AnalysisOrchestrator:
             action = ov.get("action")
             mapping_name = ov.get("mapping_name")
             from_group = ov.get("from_group")
-            to_group = ov.get("to_group")  # noqa: F841
+            to_group = ov.get("to_group")
             try:
                 if action == OverrideAction.CONFIRM.value:
                     self._confirm_mapping(job, mapping_name, from_group)
@@ -517,6 +517,17 @@ class AnalysisOrchestrator:
                 elif action == OverrideAction.INDIVIDUALIZE.value:
                     self._individualize_mapping(job, mapping_name, from_group)
                     applied += 1
+                elif action == OverrideAction.MOVE.value:
+                    # Only re-apply if the target group still exists
+                    target_ids = {g.group_id for g in job.pattern_groups}
+                    if to_group and to_group in target_ids:
+                        self._move_mapping(job, mapping_name, from_group, to_group)
+                        applied += 1
+                    else:
+                        logger.debug(
+                            "Preserved MOVE skipped (target group %s no longer exists): %s",
+                            to_group, mapping_name,
+                        )
             except ValueError:
                 logger.debug("Preserved override skipped (mapping not found): %s", mapping_name)
         if applied:
@@ -613,7 +624,7 @@ class AnalysisOrchestrator:
             })
 
             # Track for override preservation across re-runs
-            if ov.action in (OverrideAction.CONFIRM, OverrideAction.INDIVIDUALIZE):
+            if ov.action in (OverrideAction.CONFIRM, OverrideAction.INDIVIDUALIZE, OverrideAction.MOVE):
                 job.preserved_overrides.append({
                     "action": ov.action.value,
                     "mapping_name": ov.mapping_name,
