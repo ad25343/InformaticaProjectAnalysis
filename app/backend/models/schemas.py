@@ -464,6 +464,40 @@ class ProjectConfig(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Workflow Models (v1.3)
+# ---------------------------------------------------------------------------
+
+class SessionDef(BaseModel):
+    """Single Session task from a workflow XML."""
+    session_name: str
+    mapping_name: str
+    commit_type: str = "Source"
+    commit_interval: int = 10000
+    pre_sql: str = ""
+    post_sql: str = ""
+    is_valid: bool = True
+
+
+class WorkflowDef(BaseModel):
+    """A WORKFLOW element and its session→mapping linkage."""
+    workflow_name: str
+    is_enabled: bool = True
+    sessions: list[SessionDef] = Field(default_factory=list)
+
+    @property
+    def mapping_names(self) -> list[str]:
+        return [s.mapping_name for s in self.sessions if s.mapping_name]
+
+
+class WorkflowParseResult(BaseModel):
+    """Parse output for a single workflow XML file."""
+    file_path: str
+    file_hash: str
+    workflows: list[WorkflowDef] = Field(default_factory=list)
+    parse_errors: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
 # Reconciliation Models (v1.1)
 # ---------------------------------------------------------------------------
 
@@ -555,6 +589,8 @@ class AnalysisJob(BaseModel):
     # v1.1+
     reconciliation_manifest: ReconciliationManifest | None = None
     reconciliation_results: list[ReconciliationResult] = Field(default_factory=list)
+    # v1.3+
+    workflow_parse_results: list[WorkflowParseResult] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

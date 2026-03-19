@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] — 2026-03-19
+
+### Added
+- **Workflow XML parser** — parses Informatica PowerCenter workflow exports
+  to extract session→mapping linkage, session config (commit type, interval),
+  and pre/post session SQL.  XXE-hardened via defusedxml.
+  New module: `app/backend/agents/workflow_parser.py`
+- **Workflow source resolver** — `resolve_workflow_source()` in
+  `source_resolver.py`; uses `scope.workflows.include` globs from project YAML.
+  `_resolve_folder_globs()` shared helper DRYs folder and workflow resolution.
+- **Orchestrator integration** — Phase 1 now parses workflow XMLs when
+  `scope.workflows.include` is configured; results stored in
+  `job.workflow_parse_results` (non-fatal; parse errors logged and skipped).
+- **New endpoint** `GET /api/projects/{id}/workflows` — returns
+  `workflow_file_count`, `workflow_count`, `mapping_to_workflow` index, and any
+  per-file parse errors.
+- Artifacts endpoint now lists `workflows.json` when workflow data is present.
+- New schemas: `SessionDef`, `WorkflowDef`, `WorkflowParseResult`; new field
+  `workflow_parse_results` on `AnalysisJob`.
+
+### Tests
+- 23 new unit tests in `tests/unit/test_workflow_parser.py` covering valid
+  parsing, multi-session workflows, pre/post SQL, disabled workflows, missing
+  attributes, malformed XML, index builder, bulk parsing, and sample data
+  integration (all firstbank workflow XMLs).
+
+---
+
 ## [1.2.0] — 2026-03-19
 
 ### Added

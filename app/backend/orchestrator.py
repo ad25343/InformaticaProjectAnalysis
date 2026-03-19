@@ -18,7 +18,7 @@ from app.backend.agents.project_graph import build_project_graph
 from app.backend.agents.execution_order import compute_execution_order
 from app.backend.agents.mapping_parser import parse_mapping_xml
 from app.backend.agents.pattern_grouper import group_mappings
-from app.backend.agents.source_resolver import resolve_source
+from app.backend.agents.source_resolver import resolve_source, resolve_workflow_source
 from app.backend.agents.spine_extractor import extract_spine
 from app.backend.config import settings
 from app.backend.db import database as db
@@ -46,6 +46,8 @@ _STATE_FIELDS = [
     "preserved_overrides", "diff_report",
     # v1.1
     "reconciliation_manifest", "reconciliation_results",
+    # v1.3
+    "workflow_parse_results",
 ]
 
 
@@ -297,6 +299,21 @@ class AnalysisOrchestrator:
                 logger.info("Phase 1 AI: SQL interpreted %d mappings", len(interpretations))
             except Exception as exc:
                 logger.warning("SQL interpretation failed (non-fatal): %s", exc)
+
+        # v1.3: Workflow XML parsing (non-fatal — enrichment only)
+        try:
+            from app.backend.agents.workflow_parser import parse_workflow_files
+            workflow_paths = resolve_workflow_source(config)
+            if workflow_paths:
+                _cb(1, "workflows", f"Parsing {len(workflow_paths)} workflow files…", 36)
+                job.workflow_parse_results = parse_workflow_files(workflow_paths)
+                wf_count = sum(len(wr.workflows) for wr in job.workflow_parse_results)
+                logger.info(
+                    "Phase 1: Parsed %d workflow files → %d workflows",
+                    len(workflow_paths), wf_count,
+                )
+        except Exception as exc:
+            logger.warning("Workflow parsing failed (non-fatal): %s", exc)
 
         # Step 1.3: Build project graph
         job.status = AnalysisStatus.BUILDING_GRAPH

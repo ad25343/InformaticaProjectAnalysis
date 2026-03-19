@@ -30,7 +30,7 @@ class SourceResolutionError(Exception):
 
 def resolve_source(config: ProjectConfig) -> list[Path]:
     """
-    Resolve the source location to a list of XML file paths.
+    Resolve the source location to a list of mapping XML file paths.
 
     Returns:
         Sorted list of Path objects to mapping XML files.
@@ -49,51 +49,70 @@ def resolve_source(config: ProjectConfig) -> list[Path]:
         raise SourceResolutionError(f"Unknown source type: {source_type}")
 
 
+def resolve_workflow_source(config: ProjectConfig) -> list[Path]:
+    """
+    Resolve the source location to a list of workflow XML file paths.
+
+    Uses scope.workflows.include / exclude globs (same pattern as mapping resolver).
+    Returns an empty list if no workflow globs are configured or source type is unsupported.
+    """
+    workflow_globs = config.scope.workflows.include if config.scope else []
+    if not workflow_globs:
+        return []
+
+    source_type = config.source.type
+
+    if source_type == "folder":
+        return _resolve_folder_globs(
+            root=Path(config.source.location),
+            include_patterns=workflow_globs,
+            exclude_patterns=[],
+            label="workflow",
+        )
+    # repo / zip resolve workflow files from the same extracted root
+    # For now: only folder source is fully wired for workflow resolution
+    logger.debug("Workflow resolution not implemented for source type '%s'", source_type)
+    return []
+
+
+def _resolve_folder_globs(
+    root: Path,
+    include_patterns: list[str],
+    exclude_patterns: list[str],
+    label: str = "file",
+) -> list[Path]:
+    """Shared glob helper for both mapping and workflow resolution."""
+    if not root.exists() or not root.is_dir():
+        return []
+    included: set[Path] = set()
+    for pattern in include_patterns:
+        for match in root.glob(pattern):
+            if match.is_file() and not match.is_symlink():
+                included.add(match.resolve())
+    excluded: set[Path] = set()
+    for pattern in exclude_patterns:
+        for match in root.glob(pattern):
+            excluded.add(match.resolve())
+    result = sorted(included - excluded)
+    logger.info("Resolved %d %s files from %s", len(result), label, root)
+    return result
+
+
 def _resolve_folder(config: ProjectConfig) -> list[Path]:
     """Resolve a local folder source using scope globs."""
     root = Path(config.source.location)
 
     if not root.exists():
         raise SourceResolutionError(f"Source folder not found: {root}")
-
     if not root.is_dir():
         raise SourceResolutionError(f"Source path is not a directory: {root}")
-
-    # Reject symlinks for security
     if root.is_symlink():
         raise SourceResolutionError(f"Symlinks not allowed: {root}")
 
-    # Collect files matching include globs
-    include_patterns = config.scope.mappings.include
+    include_patterns = config.scope.mappings.include or ["**/*.xml"]
     exclude_patterns = config.scope.mappings.exclude
 
-    if not include_patterns:
-        # Default: find all XML files
-        include_patterns = ["**/*.xml"]
-
-    included: set[Path] = set()
-    for pattern in include_patterns:
-        for match in root.glob(pattern):
-            if match.is_file() and not match.is_symlink():
-                included.add(match.resolve())
-
-    # Remove excluded files
-    excluded: set[Path] = set()
-    for pattern in exclude_patterns:
-        for match in root.glob(pattern):
-            excluded.add(match.resolve())
-
-    result = sorted(included - excluded)
-
-    logger.info(
-        "Resolved %d mapping files from %s (included=%d, excluded=%d)",
-        len(result),
-        root,
-        len(included),
-        len(excluded),
-    )
-
-    return result
+    return _resolve_folder_globs(root, include_patterns, exclude_patterns, label="mapping")
 
 
 def _resolve_repo(config: ProjectConfig) -> list[Path]:
@@ -122,22 +141,9 @@ def _resolve_repo(config: ProjectConfig) -> list[Path]:
     if not root.exists():
         raise SourceResolutionError(f"Subpath not found in repo: {subpath}")
 
-    # Reuse folder logic with a mock config pointing to tmp root
     include_patterns = config.scope.mappings.include or ["**/*.xml"]
     exclude_patterns = config.scope.mappings.exclude
-
-    included: set[Path] = set()
-    for pattern in include_patterns:
-        for match in root.glob(pattern):
-            if match.is_file() and not match.is_symlink():
-                included.add(match.resolve())
-
-    excluded: set[Path] = set()
-    for pattern in exclude_patterns:
-        for match in root.glob(pattern):
-            excluded.add(match.resolve())
-
-    result = sorted(included - excluded)
+    result = _resolve_folder_globs(root, include_patterns, exclude_patterns, label="mapping")
     logger.info("Repo source: resolved %d XML files from %s", len(result), url)
     return result
 

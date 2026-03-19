@@ -539,6 +539,10 @@ def get_artifacts(job_id: str):
                 {"name": "reconciliation.json", "url": f"{base}/reconciliation.json", "media_type": "application/json"},
                 {"name": "reconciliation.xlsx", "url": f"{base}/reconciliation.xlsx", "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
             ]
+        if getattr(job, "workflow_parse_results", None):
+            artifacts.append(
+                {"name": "workflows.json", "url": f"{base}/workflows", "media_type": "application/json"}
+            )
     return {"artifacts": artifacts}
 
 
@@ -598,6 +602,36 @@ def post_reconciliation_results(job_id: str, result: ReconciliationResult, reque
     from app.backend.orchestrator import _persist
     _persist(job)
     return {"status": "ok", "mapping_name": result.mapping_name, "result": result.result}
+
+
+@app.get("/api/projects/{job_id}/workflows")
+def get_workflows(job_id: str):
+    """
+    Summary of workflow→session→mapping linkage discovered during Phase 1.
+
+    Returns the list of WorkflowParseResult objects (v1.3).
+    If no workflow XMLs were parsed, returns an empty list.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    results = getattr(job, "workflow_parse_results", [])
+    # Build a flat index: mapping_name → workflow_name for convenience
+    index: dict[str, str] = {}
+    for wr in results:
+        for wf in wr.workflows:
+            for session in wf.sessions:
+                if session.mapping_name:
+                    index[session.mapping_name] = wf.workflow_name
+    return {
+        "workflow_file_count": len(results),
+        "workflow_count": sum(len(wr.workflows) for wr in results),
+        "mapping_to_workflow": index,
+        "parse_errors": [
+            {"file": wr.file_path, "errors": wr.parse_errors}
+            for wr in results if wr.parse_errors
+        ],
+    }
 
 
 @app.get("/api/audit")
