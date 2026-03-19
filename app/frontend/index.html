@@ -864,6 +864,139 @@
       );
     }
 
+    // ─── Portfolio / Programme View (v1.5) ──────────────────
+    function PortfolioView({ jobId }) {
+      const [programmes, setProgrammes] = React.useState(null);
+      const [selected, setSelected] = React.useState(null);
+      const [detail, setDetail] = React.useState(null);
+      const [loading, setLoading] = React.useState(false);
+
+      React.useEffect(() => {
+        fetch("/api/programmes")
+          .then(r => r.json())
+          .then(d => setProgrammes(d.programmes || []))
+          .catch(() => setProgrammes([]));
+      }, []);
+
+      const loadProgramme = (name) => {
+        setSelected(name);
+        setLoading(true);
+        fetch(`/api/programmes/${encodeURIComponent(name)}`)
+          .then(r => r.json())
+          .then(d => { setDetail(d); setLoading(false); })
+          .catch(() => setLoading(false));
+      };
+
+      const BAND_COLORS = { HIGH: "#ef4444", MEDIUM: "#f59e0b", LOW: "#22c55e" };
+      const PLAT_COLORS = { dbt: "#3b82f6", pyspark: "#8b5cf6", python: "#f97316" };
+
+      return (
+        <div className="p-6 max-w-6xl mx-auto">
+          <h2 className="text-lg font-semibold text-gray-900 mb-1">Programme Portfolio</h2>
+          <p className="text-sm text-gray-500 mb-6">Cross-project aggregate view. Set <code>project.programme</code> in your project YAML to group projects.</p>
+
+          {programmes === null && <div className="text-gray-400 text-sm">Loading…</div>}
+          {programmes && programmes.length === 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm text-amber-800">
+              No programme groupings found. Add <code>programme: "My Programme"</code> to your project YAML under the <code>project:</code> key.
+            </div>
+          )}
+
+          {programmes && programmes.length > 0 && (
+            <div className="grid grid-cols-3 gap-4 mb-6">
+              {programmes.map(p => (
+                <button key={p.name} onClick={() => loadProgramme(p.name)}
+                  className={`text-left p-4 rounded-lg border transition-colors ${selected === p.name ? "border-blue-500 bg-blue-50" : "border-gray-200 bg-white hover:border-blue-300"}`}>
+                  <div className="font-medium text-gray-900">{p.name}</div>
+                  <div className="text-sm text-gray-500 mt-1">{p.project_count} project{p.project_count !== 1 ? "s" : ""}</div>
+                  <div className="text-xs text-gray-400 mt-1 truncate">{(p.projects || []).join(", ")}</div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {loading && <div className="flex justify-center py-8"><div className="spinner w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full" /></div>}
+
+          {detail && !loading && (
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-base font-semibold text-gray-900">{detail.programme}</h3>
+                <span className="text-sm text-gray-500">{detail.project_count} project{detail.project_count !== 1 ? "s" : ""}</span>
+              </div>
+
+              {/* Programme totals */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                {[
+                  ["Total Mappings", detail.totals.total_mappings],
+                  ["Est. Hours", detail.totals.total_estimated_hours + "h"],
+                  ["SCD2 Mappings", detail.totals.scd2_mapping_count],
+                  ["Projects", detail.project_count],
+                ].map(([label, val]) => (
+                  <div key={label} className="bg-white rounded-lg border border-gray-200 p-4">
+                    <div className="text-2xl font-bold text-gray-900">{val}</div>
+                    <div className="text-xs text-gray-500 mt-1">{label}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Complexity breakdown */}
+              {detail.totals.complexity_breakdown && Object.keys(detail.totals.complexity_breakdown).length > 0 && (
+                <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
+                  <div className="text-sm font-medium text-gray-700 mb-3">Complexity Distribution</div>
+                  <div className="flex gap-4 flex-wrap">
+                    {Object.entries(detail.totals.complexity_breakdown).map(([band, cnt]) => (
+                      <div key={band} className="flex items-center gap-2">
+                        <div className="w-3 h-3 rounded-full" style={{backgroundColor: BAND_COLORS[band] || "#94a3b8"}} />
+                        <span className="text-sm text-gray-700">{band}: <span className="font-semibold">{cnt}</span></span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Platform breakdown */}
+              {detail.totals.platform_breakdown && Object.keys(detail.totals.platform_breakdown).length > 0 && (
+                <div className="bg-white rounded-lg border border-gray-200 p-4 mb-6">
+                  <div className="text-sm font-medium text-gray-700 mb-3">Target Platform Mix</div>
+                  <div className="flex gap-4 flex-wrap">
+                    {Object.entries(detail.totals.platform_breakdown).map(([plat, cnt]) => (
+                      <div key={plat} className="flex items-center gap-2">
+                        <div className="w-3 h-3 rounded-full" style={{backgroundColor: PLAT_COLORS[plat] || "#94a3b8"}} />
+                        <span className="text-sm text-gray-700">{plat}: <span className="font-semibold">{cnt}</span></span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Per-project table */}
+              <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50 border-b border-gray-200">
+                    <tr>{["Project", "Status", "Mappings", "Est. Hours", "Scope Reduction", "SCD2"].map(h =>
+                      <th key={h} className="text-left px-4 py-3 text-xs font-medium text-gray-500 uppercase">{h}</th>
+                    )}</tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {(detail.projects || []).map(p => (
+                      <tr key={p.job_id} className="hover:bg-gray-50">
+                        <td className="px-4 py-3 font-medium text-gray-900">{p.project_name}</td>
+                        <td className="px-4 py-3"><span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${p.status === "APPROVED" ? "bg-green-100 text-green-700" : p.status === "AWAITING_REVIEW" ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-600"}`}>{p.status}</span></td>
+                        <td className="px-4 py-3 text-gray-700">{p.total_mappings}</td>
+                        <td className="px-4 py-3 text-gray-700">{p.estimated_hours}h</td>
+                        <td className="px-4 py-3 text-gray-700">{p.scope_reduction_pct}%</td>
+                        <td className="px-4 py-3 text-gray-700">{p.scd2_mapping_count}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     // ─── Main App ───────────────────────────────────────────
     function App() {
       const [jobId, setJobId] = useState(null);
@@ -936,7 +1069,7 @@
 
       if (!analysisReady) return <ProgressScreen progress={progress} />;
 
-      const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph" };
+      const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph", portfolio: "Portfolio" };
 
       return (
         <div className="min-h-screen bg-gray-50">
@@ -950,12 +1083,12 @@
               <div className="flex items-center gap-3">
                 <button onClick={() => { if (esRef.current) esRef.current.close(); setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); setProgress(null); setAnalysisReady(false); }}
                   className="text-xs text-gray-400 hover:text-gray-600">← Back</button>
-                <span className="text-xs text-gray-400">v0.5.0</span>
+                <span className="text-xs text-gray-400">v1.5.0</span>
                 <div className="w-2 h-2 rounded-full bg-green-400" title="Connected" />
               </div>
             </div>
             <div className="flex gap-6 mt-4 border-b border-gray-100 -mb-4">
-              {["dashboard", "groups", "graph"].map(t => (
+              {["dashboard", "groups", "graph", "portfolio"].map(t => (
                 <button key={t} onClick={() => setTab(t)}
                   className={`pb-3 text-sm ${tab === t ? "font-medium text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700"}`}>
                   {tabNames[t]}
@@ -973,6 +1106,7 @@
               {tab === "dashboard" && <Dashboard strategy={strategy} graph={graph} groups={groups} jobId={jobId} jobStatus={jobStatus} onReviewSubmitted={refreshJob} />}
               {tab === "groups" && <PatternGroupsView groups={groups} jobId={jobId} onGroupsChanged={setGroups} />}
               {tab === "graph" && <DependencyGraphView strategy={strategy} graph={graph} />}
+              {tab === "portfolio" && <PortfolioView jobId={jobId} />}
             </>
           )}
         </div>

@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] — 2026-03-19
+
+### Added
+- **Programme / Portfolio grouping** — `project.programme` field added to
+  `ProjectConfig.ProjectMeta` (set in project YAML under `project:`). Zero-cost
+  schema change; defaults to empty string for backwards compatibility.
+- **`GET /api/programmes`** — lists all distinct programme names across jobs,
+  with project names and counts per programme.
+- **`GET /api/programmes/{name}`** — portfolio aggregate endpoint: per-project
+  summary (status, mappings, hours, scope reduction, SCD2 count) plus
+  programme totals (total mappings, total hours, complexity breakdown, platform
+  breakdown, SCD2 count).
+- **Portfolio UI tab** — new "Portfolio" tab in the React SPA showing:
+  - Programme selector (card grid)
+  - Programme totals (total mappings, estimated hours, SCD2 count, projects)
+  - Complexity distribution legend (colour-coded H/M/L)
+  - Target platform mix legend
+  - Per-project comparison table (status, mappings, hours, scope reduction, SCD2)
+- Frontend version badge updated to v1.5.0.
+
+---
+
 ## [1.4.0] — 2026-03-19
 
 ### Added

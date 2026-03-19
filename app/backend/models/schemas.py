@@ -453,6 +453,7 @@ class ProjectConfig(BaseModel):
         version: str = "1.0"
         owner: str = ""
         description: str = ""
+        programme: str = ""  # v1.5 — portfolio grouping key
 
     project: ProjectMeta
     source: ProjectSource

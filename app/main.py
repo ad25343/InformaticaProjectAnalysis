@@ -634,6 +634,117 @@ def get_workflows(job_id: str):
     }
 
 
+@app.get("/api/programmes")
+def list_programmes():
+    """
+    List all distinct programme names across all jobs (v1.5).
+    A programme is a portfolio grouping key set in project.programme in the YAML.
+    Returns programmes with basic project counts.
+    """
+    all_jobs = orchestrator.list_jobs(limit=1000)
+    programme_projects: dict[str, list[str]] = {}
+    for row in all_jobs:
+        job = orchestrator.get_job(row["job_id"])
+        if job is None:
+            continue
+        prog = getattr(job.project_config.project, "programme", "") or ""
+        if not prog:
+            continue
+        if prog not in programme_projects:
+            programme_projects[prog] = []
+        if job.project_name not in programme_projects[prog]:
+            programme_projects[prog].append(job.project_name)
+    return {
+        "programmes": [
+            {"name": p, "project_count": len(projs), "projects": projs}
+            for p, projs in sorted(programme_projects.items())
+        ]
+    }
+
+
+@app.get("/api/programmes/{programme_name}")
+def get_programme(programme_name: str):
+    """
+    Portfolio aggregate view for a named programme (v1.5).
+
+    Aggregates metrics across all APPROVED or AWAITING_REVIEW jobs whose
+    project.programme matches the given programme name.
+
+    Returns:
+    - per-project summary (mappings, status, effort hours, complexity)
+    - portfolio totals (total mappings, effort, complexity breakdown, platform mix)
+    - SCD2 mapping count across the programme
+    """
+    all_jobs = orchestrator.list_jobs(limit=1000)
+
+    matched_jobs = []
+    for row in all_jobs:
+        job = orchestrator.get_job(row["job_id"])
+        if job is None:
+            continue
+        prog = getattr(job.project_config.project, "programme", "") or ""
+        if prog.lower() != programme_name.lower():
+            continue
+        matched_jobs.append(job)
+
+    if not matched_jobs:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No jobs found for programme '{programme_name}'"
+        )
+
+    # Aggregate
+    total_mappings = 0
+    total_hours = 0.0
+    complexity_totals: dict[str, int] = {}
+    platform_totals: dict[str, int] = {}
+    scd2_count = 0
+    projects = []
+
+    for job in matched_jobs:
+        s = job.strategy.summary if job.strategy else None
+        proj_mappings = s.total_mappings if s else len(job.parse_results)
+        proj_hours = s.total_estimated_hours if s else 0.0
+        proj_complexity = s.complexity_breakdown if s else {}
+        proj_platforms = s.platform_breakdown if s else {}
+        proj_scd2 = sum(
+            1 for m in (job.reconciliation_manifest.mappings if job.reconciliation_manifest else [])
+            if getattr(m, "reconciliation_pattern", "") == "SCD2"
+        )
+
+        total_mappings += proj_mappings
+        total_hours += proj_hours
+        scd2_count += proj_scd2
+        for band, cnt in proj_complexity.items():
+            complexity_totals[band] = complexity_totals.get(band, 0) + cnt
+        for plat, cnt in proj_platforms.items():
+            platform_totals[plat] = platform_totals.get(plat, 0) + cnt
+
+        projects.append({
+            "job_id": job.job_id,
+            "project_name": job.project_name,
+            "status": job.status.value if hasattr(job.status, "value") else str(job.status),
+            "total_mappings": proj_mappings,
+            "estimated_hours": proj_hours,
+            "complexity_breakdown": proj_complexity,
+            "scd2_mapping_count": proj_scd2,
+            "scope_reduction_pct": s.scope_reduction_pct if s else 0,
+        })
+
+    return {
+        "programme": programme_name,
+        "project_count": len(matched_jobs),
+        "projects": projects,
+        "totals": {
+            "total_mappings": total_mappings,
+            "total_estimated_hours": round(total_hours, 1),
+            "complexity_breakdown": complexity_totals,
+            "platform_breakdown": platform_totals,
+            "scd2_mapping_count": scd2_count,
+        },
+    }
+
+
 @app.get("/api/audit")
 def get_audit_trail(job_id: str | None = Query(default=None)):
     """Audit trail of review decisions and overrides."""
