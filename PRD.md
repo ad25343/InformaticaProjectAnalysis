@@ -1,16 +1,27 @@
 # Product Requirements Document
 ## InformaticaProjectAnalysis
 
-**Version:** 1.5.0 (roadmap)
+**Version:** 1.7.0 (roadmap)
 **Author:** ad25343
 **Last Updated:** 2026-03-19
 **License:** CC BY-NC 4.0 — [github.com/ad25343/InformaticaProjectAnalysis](https://github.com/ad25343/InformaticaProjectAnalysis)
 **Contact:** [github.com/ad25343/InformaticaProjectAnalysis/issues](https://github.com/ad25343/InformaticaProjectAnalysis/issues)
 
-> **Bottom line:** Pre-conversion analysis for teams migrating from Informatica
-> PowerCenter to open code (Python, dbt, PySpark). Reads all mapping XMLs from a
-> PowerCenter project, identifies cross-mapping patterns, builds a dependency graph,
+> **Bottom line:** AI-powered pre-conversion analysis for teams migrating from
+> Informatica PowerCenter to open code (Python, dbt, PySpark). Reads all mapping
+> XMLs from a PowerCenter project, uses Claude to interpret SQL overrides and
+> expression logic, identifies cross-mapping patterns, builds a dependency graph,
 > and produces a conversion strategy that humans review before any conversion begins.
+> GenAI is core to this tool — structural fingerprinting tells you the *shape* of
+> your mappings; AI interpretation tells you what they *actually do*.
+
+> **Deployment target:** This is a **department-level tool** — designed to be run
+> by a single data engineering or migration team inside an organisation. It runs
+> as a local Python server (or on a team VM) and is accessed by a small number of
+> named users (typically 3–15). It is not a multi-tenant SaaS platform.
+> Enterprise deployment patterns (SSO, LDAP, multi-tenancy, compliance audit logs,
+> horizontal scaling) are noted throughout as `[ENTERPRISE-TODO]` items for teams
+> that outgrow the department scope.
 
 ---
 
@@ -149,23 +160,76 @@ the humans reviewing the strategy and the conversion tools they choose.
   any other target — is a separate project. This tool produces the strategy that
   conversion is executed against.
 
+**Out of scope — enterprise deployment features:**
+
+These are deliberate non-goals for the department-level tool. Teams that outgrow
+these limits should treat them as a migration project from the department tool to
+a proper platform.
+
+- `[ENTERPRISE-TODO]` **Single Sign-On / LDAP / OAuth.** Auth is simple
+  username+password in SQLite. Enterprise identity integration (Okta, Azure AD,
+  corporate LDAP) is out of scope.
+- `[ENTERPRISE-TODO]` **Multi-tenancy.** One SQLite database per deployment. Multiple
+  independent teams should run separate instances, not share one.
+- `[ENTERPRISE-TODO]` **Horizontal scaling / load balancing.** Single-process FastAPI
+  + SQLite. Sufficient for a department; not designed for concurrent large-estate
+  analyses across dozens of projects simultaneously.
+- `[ENTERPRISE-TODO]` **Compliance audit logging (SOX, GDPR).** The audit trail is
+  for the migration review process, not for regulatory compliance frameworks.
+- `[ENTERPRISE-TODO]` **High-availability / disaster recovery.** SQLite WAL mode is
+  robust for the department use case. Backup strategy is the team's responsibility.
+
 ---
 
 ## 4. Target Personas
 
-**Primary: Data Engineering Tech Lead**
-Reviews the strategy document in detail. Validates pattern groupings, confirms or
-adjusts mapping-to-group assignments, identifies edge cases. Needs structural
-evidence, dependency graphs, per-mapping confidence levels, and override controls.
+This is a department-level tool used by a small, named team (typically 3–15 people).
+From v1.6 onwards, each user logs in with a username and password and is assigned
+one of four roles. Role determines what they see and what they can do.
 
-**Secondary: Engineering Leadership**
-Reviews the summary layer. Needs mapping count, pattern group count, complexity
-distribution, risk flags, estimated conversion scope reduction, and dependency
-depth. Does not need per-mapping technical detail.
+| Role | Who | Access |
+|---|---|---|
+| `TECH_LEAD` | Data engineering tech lead | Full access — analysis, review, override, approve, tracking |
+| `MANAGER` | Engineering manager or delivery lead | Dashboard, PDF/Excel summaries, progress tracking (read), portfolio view |
+| `DEVELOPER` | Conversion developer | Their assigned mappings, tracking status updates, reconciliation for their work |
+| `ANALYST` | Migration analyst or PO | All read access, pattern library, cross-project portfolio |
 
-**Tertiary: Data Migration Engineer**
-Consumes the approved strategy as input to their conversion workflow. Needs the
-strategy JSON to be correct, complete, and well-structured.
+---
+
+**TECH_LEAD — Primary persona**
+
+Reviews the strategy in detail. Validates pattern groupings, confirms or adjusts
+assignments, identifies edge cases. Needs: structural evidence, dependency graph,
+per-mapping confidence levels, override controls, reconciliation manifest, group
+notes. Approves or rejects the final strategy.
+
+**MANAGER — Secondary persona**
+
+Reviews the summary layer. Needs: mapping count, pattern groups, complexity
+distribution, risk flags, scope reduction %, dependency depth, conversion progress
+(% complete by stage), blocked mappings list. Does not need per-mapping technical
+detail. Receives the PDF report.
+
+**DEVELOPER — Tertiary persona**
+
+Receives their mapping assignments from the approved strategy. Updates conversion
+status (IN_PROGRESS → CONVERTED → VALIDATED). Views the reconciliation manifest
+for their mappings. Does not review or override groupings — that is the tech lead's
+domain.
+
+**ANALYST — Quaternary persona**
+
+Cross-project visibility. Monitors multiple projects in the portfolio view. Accesses
+the pattern library to see what patterns have been confirmed across projects. Full
+read access everywhere. Cannot override groupings or update tracking status.
+
+---
+
+**Authentication note (v1.6):**
+Simple username + hashed password stored in SQLite. JWT session token, 8-hour
+expiry. No OAuth, LDAP, or SSO — this is a department tool.
+`[ENTERPRISE-TODO]` For corporate identity integration, wrap the FastAPI app with
+an OAuth2 reverse proxy (e.g., oauth2-proxy in front of nginx).
 
 ---
 
@@ -662,6 +726,14 @@ Error propagation paths visible.
 | `POST` | `/api/library/{entry_id}/suppress` | Suppress library match for current project (v1.5) |
 | `GET` | `/api/audit` | Audit trail of all review decisions |
 | `GET` | `/api/health` | Liveness + readiness probe |
+| `POST` | `/api/auth/login` | Login and receive JWT (v1.6) |
+| `POST` | `/api/auth/logout` | Invalidate session token (v1.6) |
+| `GET` | `/api/auth/me` | Current user info (v1.6) |
+| `GET` | `/api/users` | List users — TECH_LEAD only (v1.6) |
+| `POST` | `/api/users` | Create user — TECH_LEAD only (v1.6) |
+| `PATCH` | `/api/users/{user_id}` | Update role / display name (v1.6) |
+| `DELETE` | `/api/users/{user_id}` | Deactivate user (v1.6) |
+| `GET` | `/api/reports/{report_type}` | Role-enforced report download (v1.7) |
 
 ---
 
@@ -772,6 +844,15 @@ ReconciliationResult                          [v1.1 optional ingest]
 ├── result              PASS | FAIL | PARTIAL
 ├── notes
 └── received_at
+
+User                                          [v1.6]
+├── user_id             UUID
+├── username            Unique, case-insensitive
+├── password_hash       bcrypt (12 rounds)
+├── role                TECH_LEAD | MANAGER | DEVELOPER | ANALYST
+├── display_name        Free text
+├── created_at
+└── last_login_at
 ```
 
 ---
@@ -827,14 +908,22 @@ Security is infrastructure, not a feature layer. See SECURITY.md for full detail
 
 - **Python 3.11+** — asyncio patterns, `X | Y` union syntax
 - **SQLite** — sufficient for single-instance deployment; PostgreSQL migration path via SQLAlchemy
-- **Claude API required** — Phases 1.3, 2.3, and 3 call the Anthropic API
+- **Claude API required** — `ANTHROPIC_API_KEY` must be set. Structural fingerprinting
+  (spine extraction, dependency DAG) is deterministic, but interpreting what mappings
+  *actually do* — understanding SQL override intent, classifying expression logic,
+  inferring reconciliation caveats — requires AI. There are no Python libraries that
+  can reliably extract business intent from arbitrary Informatica SQL and expression
+  syntax. Attempting to run without an API key produces structural groupings only,
+  with no interpretation layer — not a useful output for a migration strategy review.
+  `[ENTERPRISE-TODO]` Support for alternative LLM providers (Azure OpenAI, Bedrock)
+  via a swappable `_client.py` adapter
 - **Port 8090** — default; configurable via `PORT` env var
 - **No Docker required** — plain Python venv deployment; Dockerfile optional
 - **License** — CC BY-NC 4.0; commercial use requires written permission
 
 ---
 
-## 20. Planned Capabilities — v1.1 through v1.3
+## 20. Planned Capabilities — v1.1 through v1.7
 
 The following three capabilities extend the tool beyond structural analysis into the
 active migration lifecycle. They do not require conversion to have happened — they
@@ -1155,6 +1244,185 @@ knowledge is captured in the tool rather than lost between projects.
 
 ---
 
+### 20.6 Persona-Based Access & Authentication (v1.6)
+
+**The gap:** The tool currently has no user identity concept. Anyone who can reach
+port 8090 can do anything — approve strategies, override groupings, update tracking
+status. For a one-person team, this is fine. For a team of 5–15 people with different
+responsibilities, it creates accountability problems and accidental overwrites.
+
+**What this capability adds:**
+
+A **lightweight login system** with four roles. Department-appropriate — no OAuth,
+no LDAP, no corporate identity integration required.
+
+**Roles:**
+
+| Role | What they can do |
+|---|---|
+| `TECH_LEAD` | Everything — analyse, review, override, approve, manage users |
+| `MANAGER` | Read all views, download reports, view tracking progress. Cannot approve or override |
+| `DEVELOPER` | View their assigned mappings, update tracking status for those mappings |
+| `ANALYST` | Full read access everywhere. Pattern library. Portfolio view |
+
+**Authentication:**
+- Login page in the React SPA (username + password)
+- Passwords hashed with bcrypt (12 rounds), stored in `users` SQLite table
+- JWT token returned on login, stored in browser `localStorage`
+- Token expiry: 8 hours. Refresh not required — re-login on expiry
+- FastAPI `current_user` dependency injected on all protected routes
+- First-run setup: CLI command `python -m app.backend.setup_users` creates the first
+  `TECH_LEAD` account interactively
+
+**Role-based access enforcement:**
+- `TECH_LEAD` — all endpoints
+- `MANAGER` — GET endpoints only; blocked from POST/PATCH/review/override
+- `DEVELOPER` — GET on job summary + their tracking mappings; PATCH on tracking only
+- `ANALYST` — all GET endpoints; blocked from all POST/PATCH
+
+**Users data model:**
+```
+User
+├── user_id         UUID
+├── username        Unique, case-insensitive
+├── password_hash   bcrypt
+├── role            TECH_LEAD | MANAGER | DEVELOPER | ANALYST
+├── display_name    Free text
+├── created_at
+└── last_login_at
+```
+
+**User management endpoints:**
+```
+POST   /api/auth/login              Return JWT (public)
+POST   /api/auth/logout             Invalidate token
+GET    /api/auth/me                 Current user info
+GET    /api/users                   List users (TECH_LEAD only)
+POST   /api/users                   Create user (TECH_LEAD only)
+PATCH  /api/users/{user_id}         Update role/display name (TECH_LEAD only)
+DELETE /api/users/{user_id}         Deactivate user (TECH_LEAD only)
+```
+
+**Mapping assignment (DEVELOPER role):**
+- Tech leads assign mappings to developers via the tracking view
+- `PATCH /api/projects/{id}/tracking/{mapping}` gains an `assignee` field
+- Developers can only PATCH mappings assigned to them
+- Assignment visible in the Progress Tracker UI
+
+**Project config addition:**
+```yaml
+# Optional: pre-assign mappings in config rather than via UI
+assignments:
+  jane.smith: ["m_load_customer", "m_load_account"]
+  john.doe:   ["m_stg_transactions", "m_fact_daily"]
+```
+
+**New dependencies:** `python-jose>=3.3,<4.0` (JWT), `passlib[bcrypt]>=1.7,<2.0`
+
+`[ENTERPRISE-TODO]` **SSO/LDAP integration:** Wrap with an OAuth2 reverse proxy
+(e.g., oauth2-proxy, Authentik). The FastAPI JWT middleware is designed to be
+replaceable — swap the `verify_token` dependency for an OIDC token validator.
+
+`[ENTERPRISE-TODO]` **Fine-grained project access:** Currently, roles are global.
+An enterprise deployment might need "Jane can see Project A but not Project B". This
+requires a project-level ACL table — not built for the department tool.
+
+`[ENTERPRISE-TODO]` **MFA:** Not implemented. If the tool runs on an internal
+network, the corporate VPN provides a sufficient perimeter. External exposure requires
+TOTP or hardware key support.
+
+**Why this matters:** Accountability without bureaucracy. The tech lead's approval is
+meaningful when it is stamped with their name and only they could have given it.
+The manager's view is cleaner when they are not accidentally shown controls they
+should not touch. The developer's view is focused when it only shows their work.
+
+---
+
+### 20.7 Persona-Aware Reporting (v1.7)
+
+**The gap:** The tool produces one PDF report that contains both the leadership summary
+and the technical detail. This is the right document for a tech lead, but it is too
+detailed for a manager presenting to stakeholders and too high-level for a developer
+trying to understand their reconciliation requirements. Different roles need different
+views of the same underlying data.
+
+**What this capability adds:**
+
+Three distinct report formats, each targeted at one persona. Generated from the same
+analysis data — no new analysis required.
+
+**Report 1 — Executive Summary (for MANAGER role)**
+
+One page. Deliverable to a CTO or business sponsor who asked "where are we?".
+
+Contents:
+- Project name, date, current phase (ANALYSIS / IN REVIEW / APPROVED / IN CONVERSION)
+- Total mappings: `N mappings → M templates + K unique files` (scope reduction)
+- Conversion progress: % NOT_STARTED / IN_PROGRESS / CONVERTED / VALIDATED / BLOCKED
+- Risk summary: count of HIGH/CRITICAL flags, blocked mappings
+- Execution stage readiness: "Stage 1: ✅ complete. Stage 2: 6/14 validated. Stage 3: 0% started"
+- One-line status: "On track" / "At risk — 3 mappings blocked" / "Needs attention"
+
+Format: PDF (1 page) + optional email digest (daily, if `REPORT_EMAIL` env var set)
+
+**Report 2 — Tech Lead Review Pack (for TECH_LEAD role)**
+
+Existing PDF report — unchanged. This is the full strategy document with pattern
+group details, dependency graph, reconciliation tables, risk flags, and audit trail.
+
+**Report 3 — Developer Assignment Sheet (for DEVELOPER role)**
+
+Personal work breakdown. Shows only the mappings assigned to the logged-in developer.
+
+Contents per mapping:
+- Mapping name, pattern group, variation tier
+- Source/target tables
+- Reconciliation checklist (from reconciliation manifest)
+- Current status + history
+- Any change-impact alerts for their mappings
+- Link to the strategy JSON entry
+
+Format: Excel (1 sheet, one row per mapping) + filtered UI view
+
+**Report 4 — Portfolio Dashboard (for ANALYST role)**
+
+Cross-project view. Extends the v1.4 portfolio dashboard with persona-aware access.
+
+Contents:
+- All projects in the programme: name, status, mapping count, % validated
+- Pattern library matches across projects
+- Aggregate risk flags and blocked mappings
+- Trend: mappings validated per week across the programme
+
+Format: In-app UI view (existing portfolio dashboard, extended) + PDF export
+
+**Delivery:**
+- All reports available via `GET /api/reports/{type}?job_id={id}` where `type` ∈
+  `{executive, techlead, developer, portfolio}`
+- Auth-enforced: MANAGER gets executive only, DEVELOPER gets their sheet only,
+  TECH_LEAD gets all, ANALYST gets portfolio
+- Dashboard header shows only the download buttons the current user's role permits
+
+**New endpoint:**
+```
+GET /api/reports/{report_type}?job_id={id}   Role-enforced report download
+GET /api/reports/digest/preview              Preview today's email digest (TECH_LEAD only)
+```
+
+`[ENTERPRISE-TODO]` **Scheduled email delivery:** `REPORT_SCHEDULE=daily|weekly` env var
+with cron job. Department tool uses a manual "Send now" button instead.
+
+`[ENTERPRISE-TODO]` **Custom report templates:** Teams customising the PDF layout
+(logo, branding, section order) need a templating layer. Not in scope for the department
+tool — the reportlab output is the template.
+
+**Why this matters:** A manager who receives the 25-page tech lead PDF will not read it.
+A developer who sees the full strategy document is confused about what they personally
+need to do. The right information for the right person is not a nice-to-have — it is
+what makes the tool actually used by the whole team rather than just one person.
+
+---
+
 ## 21. Version Roadmap
 
 ### v0.1.0 — Foundation ✓
@@ -1282,9 +1550,32 @@ knowledge is captured in the tool rather than lost between projects.
 - Match count tracking across projects
 - Local-only; no external sync
 
+### v1.6.0 — Persona-Based Access & Authentication
+
+*See §20.6 for full specification.*
+
+- Login page in React SPA (username + password)
+- Four roles: TECH_LEAD, MANAGER, DEVELOPER, ANALYST
+- JWT auth, 8-hour expiry, stored in `users` SQLite table (bcrypt passwords)
+- Role-based endpoint enforcement (FastAPI dependency injection)
+- Developer mapping assignment — PATCH tracking for assigned mappings only
+- User management UI (TECH_LEAD only)
+- CLI first-run setup: `python -m app.backend.setup_users`
+- New dependencies: `python-jose`, `passlib[bcrypt]`
+
+### v1.7.0 — Persona-Aware Reporting
+
+*See §20.7 for full specification.*
+
+- Executive Summary PDF (1 page, MANAGER role) — progress, risk, stage readiness
+- Developer Assignment Sheet Excel (DEVELOPER role) — their mappings + reconciliation
+- Portfolio Dashboard (ANALYST role) — cross-project, pattern library, trend
+- `GET /api/reports/{report_type}?job_id={id}` — role-enforced
+- Dashboard header adapts download buttons to logged-in user's role
+
 ---
 
-## 21. Sample Data
+## 22. Sample Data
 
 The repository ships a 50-mapping FirstBank test project for development and testing:
 
