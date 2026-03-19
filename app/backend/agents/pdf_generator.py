@@ -1,9 +1,10 @@
 """
 PDF strategy report generator.
 
-Produces a two-section PDF from an AnalysisJob:
+Produces a three-section PDF from an AnalysisJob:
   Section 1 — Executive Summary (leadership audience)
-  Section 2 — Tech Lead Detail (per-group, execution order, risk flags)
+  Section 2 — Tech Lead Detail (per-group, complexity, execution order, risk flags)
+  Section 3 — Reconciliation Checks (per-mapping test plan, when manifest present)
 
 Usage:
     from app.backend.agents.pdf_generator import generate_strategy_pdf
@@ -43,6 +44,8 @@ _HEADER_BG = colors.HexColor("#1e40af")   # blue-800
 _ALT_ROW_BG = colors.HexColor("#eff6ff")  # blue-50
 _WHITE = colors.white
 _LIGHT_GRAY = colors.HexColor("#f3f4f6")
+_GREEN_LIGHT = colors.HexColor("#e2efda")  # AI-annotated rows (matches xlsx)
+_AMBER = colors.HexColor("#fef3c7")        # HIGH complexity rows
 
 
 def _table_style(header_cols: int) -> TableStyle:
@@ -83,6 +86,9 @@ def generate_strategy_pdf(job: "AnalysisJob") -> BytesIO:
     _add_section_1(story, job)
     story.append(PageBreak())
     _add_section_2(story, job)
+    if job.reconciliation_manifest and job.reconciliation_manifest.mappings:
+        story.append(PageBreak())
+        _add_section_3(story, job)
 
     doc.build(story)
     buf.seek(0)
@@ -111,6 +117,19 @@ def _add_section_1(story: list, job: "AnalysisJob") -> None:
         ["Scope Reduction", f"{s.scope_reduction_pct if s else 0}%"],
         ["Execution Stages", str(len(job.strategy.execution_order) if job.strategy else "—")],
     ]
+    # v1.2: effort & complexity
+    if s and s.total_estimated_hours:
+        kpi_data.append(["Estimated Conversion Effort", f"{s.total_estimated_hours:.0f} hours"])
+    if s and s.complexity_breakdown:
+        cb = s.complexity_breakdown
+        kpi_data.append(["Complexity (H/M/L)", (
+            f"{cb.get('HIGH', 0)} HIGH / {cb.get('MEDIUM', 0)} MEDIUM / {cb.get('LOW', 0)} LOW"
+        )])
+    if s and s.platform_breakdown:
+        pb = s.platform_breakdown
+        parts = [f"{v} {k}" for k, v in sorted(pb.items())]
+        kpi_data.append(["Target Platform Mix", ", ".join(parts)])
+
     t = Table(kpi_data, colWidths=[3 * inch, 2.5 * inch])
     t.setStyle(_table_style(2))
     story.append(Paragraph("Key Metrics", _H3))
@@ -119,13 +138,17 @@ def _add_section_1(story: list, job: "AnalysisJob") -> None:
 
     story.append(Paragraph("What This Means", _H3))
     if s:
+        effort_note = (
+            f" The estimated conversion effort is <b>{s.total_estimated_hours:.0f} hours</b>."
+            if s.total_estimated_hours else ""
+        )
         story.append(Paragraph(
             f"Analysis of <b>{s.total_mappings}</b> Informatica PowerCenter mappings "
             f"identified <b>{s.pattern_groups}</b> reusable pattern groups covering "
             f"<b>{s.template_candidates}</b> mappings. Converting these groups via parameterised "
             f"templates reduces the effective conversion scope by <b>{s.scope_reduction_pct}%</b>, "
             f"from {s.total_mappings} individual conversions to "
-            f"{s.pattern_groups + s.unique_mappings} deliverables.",
+            f"{s.pattern_groups + s.unique_mappings} deliverables.{effort_note}",
             _BODY,
         ))
     else:
@@ -176,6 +199,33 @@ def _add_section_2(story: list, job: "AnalysisJob") -> None:
 
     story.append(Spacer(1, 0.25 * inch))
 
+    # v1.2: Complexity & Platform per Mapping
+    all_members = [(g.group_name, m) for g in job.pattern_groups for m in g.members]
+    if all_members:
+        story.append(Paragraph("Mapping Complexity & Target Platform", _H2))
+        cp_data = [["Mapping", "Group", "Complexity", "Platform", "Est. Hours"]]
+        hi_rows = []
+        for i, (gname, m) in enumerate(all_members, start=1):
+            band = m.complexity_band.value if hasattr(m, "complexity_band") else "—"
+            platform = m.recommended_platform.value if hasattr(m, "recommended_platform") else "—"
+            hours = f"{m.estimated_effort_hours:.0f}h" if hasattr(m, "estimated_effort_hours") else "—"
+            cp_data.append([
+                Paragraph(m.mapping_name, _CAPTION),
+                Paragraph(gname, _CAPTION),
+                band,
+                platform,
+                hours,
+            ])
+            if band == "HIGH":
+                hi_rows.append(i)
+        t = Table(cp_data, colWidths=[2.2 * inch, 1.5 * inch, 0.8 * inch, 0.8 * inch, 0.7 * inch])
+        style = _table_style(5)
+        for row_idx in hi_rows:
+            style.add("BACKGROUND", (0, row_idx), (-1, row_idx), _AMBER)
+        t.setStyle(style)
+        story.append(t)
+        story.append(Spacer(1, 0.25 * inch))
+
     # Unique mappings
     story.append(Paragraph("Unique Mappings", _H2))
     if job.unique_mappings:
@@ -213,4 +263,91 @@ def _add_section_2(story: list, job: "AnalysisJob") -> None:
             sa_data.append([sa.table_name, str(len(sa.referenced_by))])
         t = Table(sa_data, colWidths=[4.0 * inch, 2.5 * inch])
         t.setStyle(_table_style(2))
+        story.append(t)
+
+
+def _add_section_3(story: list, job: "AnalysisJob") -> None:
+    """Reconciliation checks section (v1.1 manifest)."""
+    manifest = job.reconciliation_manifest
+    if not manifest:
+        return
+
+    story.append(Paragraph("Reconciliation Test Manifest", _H1))
+    story.append(Paragraph(
+        f"Generated for {manifest.mapping_count} mappings. "
+        "Use this plan to validate source→target data fidelity post-conversion.",
+        _BODY,
+    ))
+    story.append(HRFlowable(width="100%", color=_HEADER_BG, thickness=2))
+    story.append(Spacer(1, 0.15 * inch))
+
+    # Summary metrics
+    ai_count = sum(1 for m in manifest.mappings if m.ai_annotated)
+    rec_data = [
+        ["Metric", "Value"],
+        ["Total Mappings", str(manifest.mapping_count)],
+        ["AI-Annotated Checks", str(ai_count)],
+        ["Group Templates", str(len(manifest.group_templates))],
+    ]
+    t = Table(rec_data, colWidths=[3 * inch, 2.5 * inch])
+    t.setStyle(_table_style(2))
+    story.append(t)
+    story.append(Spacer(1, 0.2 * inch))
+
+    # Per-mapping check table (cap at 50 rows to keep PDF manageable)
+    story.append(Paragraph("Per-Mapping Checks", _H2))
+    row_limit = 50
+    mappings_to_show = manifest.mappings[:row_limit]
+    rec_rows = [["Mapping", "Target Table", "Join Keys", "Row Chk", "Null Checks", "Notes"]]
+    ai_rows: list[int] = []
+    for i, m in enumerate(mappings_to_show, start=1):
+        join_keys = ", ".join(m.join_key) if m.join_key else "—"
+        null_chks = ", ".join(m.null_checks[:3]) if m.null_checks else "—"
+        notes = (m.notes[:58] + "…") if len(m.notes) > 60 else (m.notes or "—")
+        rec_rows.append([
+            Paragraph(m.mapping_name, _CAPTION),
+            Paragraph(m.target_table or "—", _CAPTION),
+            Paragraph(join_keys, _CAPTION),
+            "✓" if m.row_count_check else "—",
+            Paragraph(null_chks, _CAPTION),
+            Paragraph(notes, _CAPTION),
+        ])
+        if m.ai_annotated:
+            ai_rows.append(i)
+
+    t = Table(
+        rec_rows,
+        colWidths=[1.5 * inch, 1.4 * inch, 1.2 * inch, 0.6 * inch, 1.2 * inch, 0.6 * inch],
+    )
+    style = _table_style(6)
+    for row_idx in ai_rows:
+        style.add("BACKGROUND", (0, row_idx), (-1, row_idx), _GREEN_LIGHT)
+    t.setStyle(style)
+    story.append(t)
+
+    if len(manifest.mappings) > row_limit:
+        story.append(Paragraph(
+            f"… {len(manifest.mappings) - row_limit} further mappings — "
+            "see reconciliation.xlsx for the full list.",
+            _CAPTION,
+        ))
+
+    story.append(Spacer(1, 0.2 * inch))
+
+    # Group templates
+    if manifest.group_templates:
+        story.append(Paragraph("Group Reconciliation Templates", _H2))
+        gt_data = [["Group", "Parameterised By", "Members"]]
+        for gt in manifest.group_templates:
+            params = ", ".join(gt.parameterised_by) if gt.parameterised_by else "—"
+            member_names = ", ".join(gm.mapping_name for gm in gt.members[:5])
+            if len(gt.members) > 5:
+                member_names += f" +{len(gt.members) - 5} more"
+            gt_data.append([
+                Paragraph(gt.group_name, _BODY),
+                Paragraph(params, _CAPTION),
+                Paragraph(member_names, _CAPTION),
+            ])
+        t = Table(gt_data, colWidths=[2.0 * inch, 2.0 * inch, 2.5 * inch])
+        t.setStyle(_table_style(3))
         story.append(t)

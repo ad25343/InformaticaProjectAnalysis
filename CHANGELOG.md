@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — 2026-03-19
+
+### Added
+- **Complexity Classifier** — deterministic per-mapping complexity band (LOW /
+  MEDIUM / HIGH) and target platform recommendation (dbt / pyspark / python)
+  derived from transformation types, source count, SQL override presence, and
+  AI expression classifications.  No AI call required — runs in Phase 2.
+  New module: `app/backend/agents/complexity_classifier.py`
+- **Effort Estimation** — configurable hours per complexity band
+  (`effort_hours_per_band` in `AnalysisSettings`; defaults LOW=4, MEDIUM=12,
+  HIGH=32h). Per-mapping hours stamped on each `GroupMember`.
+- **Strategy Summary enriched** — `complexity_breakdown`, `platform_breakdown`,
+  and `total_estimated_hours` added to `StrategySummary` (strategy JSON and PDF).
+- **PDF: Mapping Complexity & Target Platform table** — new table in Section 2
+  showing per-mapping band and platform, with HIGH rows highlighted amber.
+- **PDF: Effort KPIs** — Executive Summary (Section 1) now includes total
+  estimated hours, complexity distribution, and platform mix.
+- **PDF Section 3: Reconciliation Test Manifest** — per-mapping check table and
+  group templates section appended when a reconciliation manifest is present;
+  AI-annotated rows highlighted green. Caps at 50 rows with overflow note.
+- New schemas: `ComplexityBand` enum, `TargetPlatform` enum; new fields on
+  `GroupMember`: `complexity_band`, `recommended_platform`, `complexity_signals`,
+  `estimated_effort_hours`. New fields on `AnalysisSettings`:
+  `classify_complexity`, `effort_hours_per_band`.
+
+### Tests
+- 22 new unit tests in `tests/unit/test_complexity_classifier.py`
+  covering LOW/MEDIUM/HIGH classification, platform selection, custom effort
+  hours, and bulk classification.
+
+---
+
+## [1.1.1] — 2026-03-19
+
+### Fixed
+- **MOVE override preservation** — `apply_overrides` was not storing MOVE
+  overrides in `preserved_overrides` (only CONFIRM/INDIVIDUALIZE were stored).
+  On re-analysis, tech lead's manual group moves were silently discarded and the
+  grouper's original decision reinstated.  Now all three override types are
+  persisted and re-applied across re-runs.  MOVE re-application skips overrides
+  where the target group no longer exists (with a debug log entry).
+
+---
+
 ## [1.1.0] — 2026-03-19
 
 ### Added

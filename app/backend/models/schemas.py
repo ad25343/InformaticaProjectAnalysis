@@ -55,6 +55,18 @@ class ReviewDecision(str, enum.Enum):
     REJECTED = "REJECTED"
 
 
+class ComplexityBand(str, enum.Enum):
+    LOW = "LOW"        # Simple parametric ETL — no joins, trivial expressions
+    MEDIUM = "MEDIUM"  # SQL override or moderate expressions
+    HIGH = "HIGH"      # Multi-source joins, SCD2, LOOKUP chains, custom logic
+
+
+class TargetPlatform(str, enum.Enum):
+    DBT = "dbt"           # Declarative SQL model — best for SELECT/aggregate patterns
+    PYSPARK = "pyspark"   # Distributed — best for fact/star-schema loads, large volumes
+    PYTHON = "python"     # Imperative — best for procedural/custom-logic mappings
+
+
 # ---------------------------------------------------------------------------
 # Mapping Parse Models
 # ---------------------------------------------------------------------------
@@ -279,6 +291,11 @@ class GroupMember(BaseModel):
     variation_tier: VariationTier = VariationTier.TIER_1
     variation_notes: str | None = None
     override: str | None = None
+    # v1.2
+    complexity_band: ComplexityBand = ComplexityBand.LOW
+    recommended_platform: TargetPlatform = TargetPlatform.DBT
+    complexity_signals: list[str] = Field(default_factory=list)
+    estimated_effort_hours: float = 0.0
 
 
 class PatternGroup(BaseModel):
@@ -316,6 +333,10 @@ class StrategySummary(BaseModel):
     template_candidates: int
     unique_mappings: int
     scope_reduction_pct: float
+    # v1.2 — complexity + effort
+    complexity_breakdown: dict[str, int] = Field(default_factory=dict)  # {"LOW": n, "MEDIUM": n, "HIGH": n}
+    platform_breakdown: dict[str, int] = Field(default_factory=dict)    # {"dbt": n, "pyspark": n, "python": n}
+    total_estimated_hours: float = 0.0
 
 
 class StrategyJSON(BaseModel):
@@ -390,6 +411,11 @@ class AnalysisSettings(BaseModel):
     # v1.1
     generate_reconciliation_manifest: bool = True
     reconciliation_key_hint: str = r".*_ID$"  # regex for identifying join-key columns
+    # v1.2
+    classify_complexity: bool = True  # deterministic — no AI needed
+    effort_hours_per_band: dict[str, float] = Field(
+        default_factory=lambda: {"LOW": 4.0, "MEDIUM": 12.0, "HIGH": 32.0}
+    )
 
 
 class Reviewer(BaseModel):

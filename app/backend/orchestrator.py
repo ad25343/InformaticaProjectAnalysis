@@ -404,6 +404,31 @@ class AnalysisOrchestrator:
             except Exception as exc:
                 logger.warning("Confidence refinement failed (non-fatal): %s", exc)
 
+        # v1.2: Complexity classification + platform recommendation (deterministic)
+        if getattr(job.project_config.analysis, "classify_complexity", True):
+            _cb(2, "complexity", "Classifying mapping complexity and target platforms…", 72)
+            try:
+                from app.backend.agents.complexity_classifier import classify_all_mappings
+                effort_hours = getattr(
+                    job.project_config.analysis, "effort_hours_per_band",
+                    {"LOW": 4.0, "MEDIUM": 12.0, "HIGH": 32.0}
+                )
+                classifications = classify_all_mappings(job.parse_results, effort_hours)
+                # Stamp each GroupMember with its classification
+                for group in job.pattern_groups:
+                    for member in group.members:
+                        if member.mapping_name in classifications:
+                            band, platform, signals, hours = classifications[member.mapping_name]
+                            member.complexity_band = band
+                            member.recommended_platform = platform
+                            member.complexity_signals = signals
+                            member.estimated_effort_hours = hours
+                logger.info(
+                    "Phase 2: complexity classified %d mappings", len(classifications)
+                )
+            except Exception as exc:
+                logger.warning("Complexity classification failed (non-fatal): %s", exc)
+
         # Re-apply preserved overrides from previous run
         self._apply_preserved_overrides(job)
 
@@ -436,12 +461,27 @@ class AnalysisOrchestrator:
             if total > 0 else 0
         )
 
+        # v1.2: aggregate complexity + effort across all GroupMembers
+        complexity_breakdown: dict[str, int] = {}
+        platform_breakdown: dict[str, int] = {}
+        total_hours = 0.0
+        for group in job.pattern_groups:
+            for member in group.members:
+                band_val = member.complexity_band.value
+                platform_val = member.recommended_platform.value
+                complexity_breakdown[band_val] = complexity_breakdown.get(band_val, 0) + 1
+                platform_breakdown[platform_val] = platform_breakdown.get(platform_val, 0) + 1
+                total_hours += member.estimated_effort_hours
+
         summary = StrategySummary(
             total_mappings=total,
             pattern_groups=len(job.pattern_groups),
             template_candidates=template_candidates,
             unique_mappings=unique_count,
             scope_reduction_pct=scope_reduction,
+            complexity_breakdown=complexity_breakdown,
+            platform_breakdown=platform_breakdown,
+            total_estimated_hours=total_hours,
         )
 
         strategy = StrategyJSON(
@@ -758,6 +798,20 @@ class AnalysisOrchestrator:
             job.strategy.summary.template_candidates = template_candidates
             job.strategy.summary.unique_mappings = unique_count
             job.strategy.summary.scope_reduction_pct = scope_reduction
+            # v1.2: re-aggregate complexity/effort after override mutations
+            complexity_breakdown: dict[str, int] = {}
+            platform_breakdown: dict[str, int] = {}
+            total_hours = 0.0
+            for group in job.pattern_groups:
+                for member in group.members:
+                    band_val = member.complexity_band.value
+                    plat_val = member.recommended_platform.value
+                    complexity_breakdown[band_val] = complexity_breakdown.get(band_val, 0) + 1
+                    platform_breakdown[plat_val] = platform_breakdown.get(plat_val, 0) + 1
+                    total_hours += member.estimated_effort_hours
+            job.strategy.summary.complexity_breakdown = complexity_breakdown
+            job.strategy.summary.platform_breakdown = platform_breakdown
+            job.strategy.summary.total_estimated_hours = total_hours
             job.strategy.pattern_groups = job.pattern_groups
             job.strategy.unique_mappings = job.unique_mappings
 
