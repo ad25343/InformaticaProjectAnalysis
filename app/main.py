@@ -1023,21 +1023,29 @@ if __name__ == "__main__":
 
 # ---------------------------------------------------------------------------
 # v1.7 Persona-Aware Reports
+#
+# Architecture: each report type has a private helper (_executive_pdf_response,
+# etc.) that accepts an already-validated job + current_user and returns a
+# StreamingResponse.  Both the typed FastAPI endpoint (with its Depends role
+# guard) AND the generic router call the same helper.  This means the Depends
+# on each typed endpoint remain meaningful and the router never calls a
+# function whose declared role guard would be bypassed.
 # ---------------------------------------------------------------------------
 
-@app.get("/api/reports/executive")
-def get_executive_pdf(
-    job_id: str = Query(..., description="Job to report on"),
-    current_user: UserPublic = Depends(
-        require_role(UserRole.TECH_LEAD, UserRole.MANAGER)
-    ),
-):
-    """
-    Executive Summary PDF — MANAGER and TECH_LEAD only.
+# Role map used by both the typed endpoints and the router to stay in sync.
+_REPORT_ROLE_MAP: dict[str, set["UserRole"]] = {
+    "executive": {UserRole.TECH_LEAD, UserRole.MANAGER},
+    "developer": {UserRole.TECH_LEAD, UserRole.DEVELOPER},
+    "portfolio": {UserRole.TECH_LEAD, UserRole.ANALYST},
+    "techlead":  {UserRole.TECH_LEAD},
+}
 
-    One-page leadership view: status signal, key metrics, complexity
-    heatmap, effort estimate, and review status.
-    """
+# Reports that require a job_id query parameter.
+_REPORT_REQUIRES_JOB_ID = {"executive", "developer", "techlead"}
+
+
+def _executive_pdf_response(job_id: str, current_user: UserPublic) -> StreamingResponse:
+    """Core logic for the executive PDF — called by endpoint and router."""
     job = orchestrator.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -1053,19 +1061,8 @@ def get_executive_pdf(
     )
 
 
-@app.get("/api/reports/developer")
-def get_developer_assignment_sheet(
-    job_id: str = Query(..., description="Job to report on"),
-    current_user: UserPublic = Depends(
-        require_role(UserRole.TECH_LEAD, UserRole.DEVELOPER)
-    ),
-):
-    """
-    Developer Assignment Sheet — DEVELOPER (own rows) and TECH_LEAD (all rows).
-
-    Excel workbook with one row per mapping assignment, filtered by
-    caller username when the caller is a DEVELOPER.
-    """
+def _developer_sheet_response(job_id: str, current_user: UserPublic) -> StreamingResponse:
+    """Core logic for the developer assignment sheet — called by endpoint and router."""
     job = orchestrator.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -1090,23 +1087,12 @@ def get_developer_assignment_sheet(
     )
 
 
-@app.get("/api/reports/portfolio")
-def get_portfolio_pdf(
-    current_user: UserPublic = Depends(
-        require_role(UserRole.TECH_LEAD, UserRole.ANALYST)
-    ),
-):
-    """
-    Portfolio PDF — ANALYST and TECH_LEAD only.
-
-    Programme-wide view across all analysis jobs: per-project status,
-    combined effort estimates, and portfolio risk signal.
-    """
-    jobs = orchestrator.list_jobs()
-
+def _portfolio_pdf_response(current_user: UserPublic) -> StreamingResponse:
+    """Core logic for the portfolio PDF — called by endpoint and router."""
     from app.backend.agents.portfolio_pdf import generate_portfolio_pdf  # noqa: PLC0415
     from datetime import datetime, timezone  # noqa: PLC0415
 
+    jobs = orchestrator.list_jobs()
     buf = generate_portfolio_pdf(jobs)
     now_tag = datetime.now(timezone.utc).strftime("%Y%m%d")
     filename = f"migration_portfolio_{now_tag}.pdf"
@@ -1117,6 +1103,59 @@ def get_portfolio_pdf(
     )
 
 
+def _techlead_pdf_response(job_id: str, current_user: UserPublic) -> StreamingResponse:
+    """Core logic for the tech-lead strategy PDF alias."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    if job.strategy is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Strategy not yet generated. Job status: {job.status}",
+        )
+    from app.backend.agents.pdf_generator import generate_strategy_pdf  # noqa: PLC0415
+
+    buf = generate_strategy_pdf(job)
+    filename = f"{job.project_name}_strategy.pdf"
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/reports/executive")
+def get_executive_pdf(
+    job_id: str = Query(..., description="Job to report on"),
+    current_user: UserPublic = Depends(
+        require_role(UserRole.TECH_LEAD, UserRole.MANAGER)
+    ),
+):
+    """Executive Summary PDF — MANAGER and TECH_LEAD only."""
+    return _executive_pdf_response(job_id, current_user)
+
+
+@app.get("/api/reports/developer")
+def get_developer_assignment_sheet(
+    job_id: str = Query(..., description="Job to report on"),
+    current_user: UserPublic = Depends(
+        require_role(UserRole.TECH_LEAD, UserRole.DEVELOPER)
+    ),
+):
+    """Developer Assignment Sheet — DEVELOPER (own rows) and TECH_LEAD (all rows)."""
+    return _developer_sheet_response(job_id, current_user)
+
+
+@app.get("/api/reports/portfolio")
+def get_portfolio_pdf(
+    current_user: UserPublic = Depends(
+        require_role(UserRole.TECH_LEAD, UserRole.ANALYST)
+    ),
+):
+    """Portfolio PDF — ANALYST and TECH_LEAD only."""
+    return _portfolio_pdf_response(current_user)
+
+
 @app.get("/api/reports/{report_type}")
 def report_router(
     report_type: str,
@@ -1124,7 +1163,7 @@ def report_router(
     current_user: UserPublic = Depends(get_current_user),
 ):
     """
-    Generic report router — maps report_type to concrete endpoints.
+    Generic report router — maps report_type to concrete report helpers.
 
     Types recognised:
       executive   → Executive Summary PDF  (MANAGER, TECH_LEAD)
@@ -1132,55 +1171,36 @@ def report_router(
       portfolio   → Portfolio PDF  (ANALYST, TECH_LEAD)
       techlead    → Strategy PDF alias  (TECH_LEAD)
 
-    Unknown types return 400.
+    Unknown types return 400. Wrong role returns 403.
+    job_id is required for: executive, developer, techlead.
     """
-    _ROLE_MAP: dict[str, set[UserRole]] = {
-        "executive":  {UserRole.TECH_LEAD, UserRole.MANAGER},
-        "developer":  {UserRole.TECH_LEAD, UserRole.DEVELOPER},
-        "portfolio":  {UserRole.TECH_LEAD, UserRole.ANALYST},
-        "techlead":   {UserRole.TECH_LEAD},
-    }
-
-    if report_type not in _ROLE_MAP:
+    if report_type not in _REPORT_ROLE_MAP:
         raise HTTPException(
             status_code=400,
             detail=f"Unknown report type '{report_type}'. "
-                   f"Valid types: {sorted(_ROLE_MAP)}",
+                   f"Valid types: {sorted(_REPORT_ROLE_MAP)}",
         )
 
-    allowed = _ROLE_MAP[report_type]
+    allowed = _REPORT_ROLE_MAP[report_type]
     if current_user.role not in allowed:
         raise HTTPException(
             status_code=403,
             detail=f"Role {current_user.role.value} cannot access '{report_type}' reports.",
         )
 
-    # Delegate to specific endpoint logic
-    if report_type == "executive":
-        return get_executive_pdf(job_id=job_id, current_user=current_user)
-    if report_type == "developer":
-        return get_developer_assignment_sheet(
-            job_id=job_id, current_user=current_user)
-    if report_type == "portfolio":
-        return get_portfolio_pdf(current_user=current_user)
-    if report_type == "techlead":
-        if job_id is None:
-            raise HTTPException(
-                status_code=400, detail="job_id is required for 'techlead' report.")
-        job = orchestrator.get_job(job_id)
-        if job is None:
-            raise HTTPException(
-                status_code=404, detail=f"Job not found: {job_id}")
-        if job.strategy is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Strategy not yet generated. Job status: {job.status}",
-            )
-        from app.backend.agents.pdf_generator import generate_strategy_pdf  # noqa: PLC0415
-        buf = generate_strategy_pdf(job)
-        filename = f"{job.project_name}_strategy.pdf"
-        return StreamingResponse(
-            buf,
-            media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    # Validate job_id presence before delegating
+    if report_type in _REPORT_REQUIRES_JOB_ID and job_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"job_id is required for '{report_type}' reports.",
         )
+
+    # Delegate to typed helpers (Depends not re-invoked — role already checked above)
+    if report_type == "executive":
+        return _executive_pdf_response(job_id, current_user)
+    if report_type == "developer":
+        return _developer_sheet_response(job_id, current_user)
+    if report_type == "portfolio":
+        return _portfolio_pdf_response(current_user)
+    if report_type == "techlead":
+        return _techlead_pdf_response(job_id, current_user)

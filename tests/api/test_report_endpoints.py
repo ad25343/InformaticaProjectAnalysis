@@ -259,6 +259,24 @@ class TestDeveloperSheet:
         assert r.status_code == 200
         assert r.content[:2] == b"PK"
 
+    def test_tech_lead_workbook_has_four_tabs(self, report_client):
+        """TECH_LEAD workbook must have exactly 4 tabs including 'Assigned'."""
+        import io
+        import openpyxl
+        tok = _token(report_client, "lead", "leadpass")
+        r = report_client.get(
+            "/api/reports/developer?job_id=j1",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert r.status_code == 200
+        wb = openpyxl.load_workbook(io.BytesIO(r.content))
+        sheet_names = wb.sheetnames
+        assert len(sheet_names) == 4, f"Expected 4 tabs, got: {sheet_names}"
+        assert "All Assignments" in sheet_names
+        assert "Assigned" in sheet_names
+        assert "Unassigned" in sheet_names
+        assert "Summary" in sheet_names
+
 
 # ---------------------------------------------------------------------------
 # Portfolio PDF
@@ -365,3 +383,28 @@ class TestReportRouter:
     def test_unauthenticated_generic_router(self, report_client):
         r = report_client.get("/api/reports/executive?job_id=j1")
         assert r.status_code == 401
+
+    def test_executive_typed_endpoint_missing_job_id_returns_422(self, report_client):
+        """
+        /api/reports/executive is a static route — FastAPI enforces the required
+        Query(job_id) and returns 422 (Unprocessable Entity) when it is absent.
+        """
+        tok = _token(report_client, "mgr", "mgrpass")
+        r = report_client.get(
+            "/api/reports/executive",      # no ?job_id=
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert r.status_code == 422
+
+    def test_techlead_via_router_missing_job_id_returns_400(self, report_client):
+        """
+        'techlead' has no dedicated typed endpoint — it routes through the generic
+        router which guards job_id itself and returns a descriptive 400.
+        """
+        tok = _token(report_client, "lead", "leadpass")
+        r = report_client.get(
+            "/api/reports/techlead",       # no ?job_id=
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert r.status_code == 400
+        assert "job_id" in r.json()["detail"]

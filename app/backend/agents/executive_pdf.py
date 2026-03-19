@@ -44,14 +44,12 @@ _WHITE    = colors.white
 
 # ---------------------------------------------------------------------------
 # Status signal logic
+#
+# Thresholds (applied in order — first match wins):
+#   ON TRACK:  reduction >= 60%  AND  high_complexity <= 20%
+#   AT RISK:   reduction >= 40%  AND  high_complexity <= 35%
+#   BLOCKED:   everything else (low reduction OR severe high-complexity)
 # ---------------------------------------------------------------------------
-
-_STATUS_THRESHOLDS = {
-    # (scope_reduction_pct, high_complexity_pct) → signal
-    "ON TRACK": lambda r, h: r >= 60 and h <= 20,
-    "AT RISK":  lambda r, h: r >= 40 or h <= 35,
-}
-
 
 def _compute_signal(job: "AnalysisJob") -> tuple[str, colors.Color, str]:
     """Return (label, colour, one-line rationale)."""
@@ -69,7 +67,7 @@ def _compute_signal(job: "AnalysisJob") -> tuple[str, colors.Color, str]:
     if reduction >= 60 and high_pct <= 20:
         return ("ON TRACK", _GREEN,
                 f"{reduction:.0f}% scope reduction with only {high_pct:.0f}% high-complexity mappings.")
-    if reduction >= 40 or high_pct <= 35:
+    if reduction >= 40 and high_pct <= 35:
         return ("AT RISK", _AMBER,
                 f"{reduction:.0f}% scope reduction but {high_pct:.0f}% of mappings are high-complexity.")
     return ("BLOCKED", _RED,

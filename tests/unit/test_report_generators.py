@@ -127,12 +127,24 @@ class TestExecutivePDF:
         label, _, _ = _compute_signal(job)
         assert label == "ON TRACK"
 
+    def test_at_risk_signal(self):
+        from app.backend.agents.executive_pdf import _compute_signal
+        job = _make_job()
+        # reduction >= 40 AND 20 < high_pct <= 35 → AT RISK
+        # HIGH = 3 out of 10 → high_pct = 30%  (> 20, so not ON TRACK; <= 35, so not BLOCKED)
+        job.strategy.summary.scope_reduction_pct = 50.0
+        job.strategy.summary.complexity_breakdown = {"LOW": 5, "MEDIUM": 2, "HIGH": 3}
+        job.strategy.summary.total_mappings = 10
+        label, _, _ = _compute_signal(job)
+        assert label == "AT RISK"
+
     def test_blocked_signal(self):
         from app.backend.agents.executive_pdf import _compute_signal
         job = _make_job()
+        # reduction < 40 AND high_pct > 35 → BLOCKED
         job.strategy.summary.scope_reduction_pct = 20.0
         job.strategy.summary.complexity_breakdown = {"LOW": 1, "MEDIUM": 1, "HIGH": 10}
-        job.strategy.summary.total_mappings = 12
+        job.strategy.summary.total_mappings = 12   # high_pct ≈ 83%
         label, _, _ = _compute_signal(job)
         assert label == "BLOCKED"
 
@@ -168,7 +180,9 @@ class TestAssignmentSheet:
         buf.seek(0)
         wb = openpyxl.load_workbook(buf)
         sheet_names = wb.sheetnames
+        assert len(sheet_names) == 4, f"Expected 4 tabs, got: {sheet_names}"
         assert "All Assignments" in sheet_names
+        assert "Assigned" in sheet_names
         assert "Unassigned" in sheet_names
         assert "Summary" in sheet_names
 
