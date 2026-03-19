@@ -521,6 +521,9 @@ class MappingReconciliation(BaseModel):
     # Populated by AI annotation when SQL overrides or complex expressions are present
     notes: str = ""
     ai_annotated: bool = False
+    # v1.4 — SCD2 awareness
+    reconciliation_pattern: str = "STANDARD"  # STANDARD | SCD2
+    scd2_checks: list[str] = Field(default_factory=list)  # SCD2-specific validations
 
 
 class GroupReconciliationMember(BaseModel):

@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] — 2026-03-19
+
+### Added
+- **SCD2-aware reconciliation** — detects the SCD2 pattern (presence of Update
+  Strategy transformation) and generates SCD2-specific validation checks:
+  - Current-flag isolation check (IS_CURRENT, CURRENT_FLAG, ACTIVE_IND, etc.)
+  - Effective-date range integrity check (EFF_START/EFF_END, VALID_FROM/VALID_TO, etc.)
+  - Open-ended row count check
+  - Row-ratio advisory (target rows ≥ source rows for history retention)
+  - Warning checks when expected SCD2 columns are absent
+- `MappingReconciliation` now carries `reconciliation_pattern` (STANDARD | SCD2)
+  and `scd2_checks: list[str]`.
+- `row_count_check` automatically suppressed for SCD2 mappings (target row count
+  deliberately exceeds source due to history rows).
+- Reconciliation XLSX: `Pattern` column added to Mapping Checks sheet; SCD2 rows
+  highlighted amber; new **SCD2 Checks** sheet (Sheet 4) emitted when SCD2
+  mappings are present.
+- PDF Section 3 (reconciliation): SCD2 pattern visible in Notes column.
+
+### Tests
+- 18 new unit tests in `tests/unit/test_scd2_reconciliation.py` covering
+  detection, column-name variants, missing-column warnings, STANDARD unchanged,
+  row-count suppression, and mixed-pattern manifests.
+
+---
+
 ## [1.3.0] — 2026-03-19
 
 ### Added

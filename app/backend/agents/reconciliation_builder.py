@@ -1,9 +1,13 @@
 """
-Reconciliation Test Manifest builder — v1.1
+Reconciliation Test Manifest builder — v1.1 / v1.4
 
 Derives a per-mapping and per-group test plan from parse results.
 No AI required — all derivation is deterministic from the parsed XML data.
 AI annotation is an optional post-pass (see reconciliation_annotator.py).
+
+v1.4 adds SCD2 pattern detection: if an Update Strategy transformation is
+present, the reconciliation pattern is set to SCD2 and additional checks are
+generated (current-row isolation, effective-date range, history-row cardinality).
 """
 
 from __future__ import annotations
@@ -24,6 +28,20 @@ from app.backend.models.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+# SCD2 column name patterns — covers most naming conventions
+_SCD2_CURRENT_FLAG_RE = re.compile(
+    r"(IS_CURRENT|CURRENT_FLAG|ACTIVE_FLAG|ACTIVE_IND|CURRENT_IND|IS_ACTIVE)$",
+    re.IGNORECASE,
+)
+_SCD2_EFF_START_RE = re.compile(
+    r"(EFF(ECTIVE)?_?START|VALID_FROM|START_DATE|ROW_START)$",
+    re.IGNORECASE,
+)
+_SCD2_EFF_END_RE = re.compile(
+    r"(EFF(ECTIVE)?_?END|VALID_TO|END_DATE|ROW_END|EXPIRY_DATE)$",
+    re.IGNORECASE,
+)
 
 # Abbreviation map — transform types to readable labels
 _TYPE_ABBREV = {
@@ -177,6 +195,82 @@ def _build_suggested_sql(
     )
 
 
+def _detect_scd2(parse_result: MappingParseResult) -> tuple[bool, list[str]]:
+    """
+    Detect whether a mapping implements an SCD2 pattern and generate
+    SCD2-specific validation checks.
+
+    Returns:
+        (is_scd2: bool, scd2_checks: list[str])
+
+    Detection: Update Strategy transformation present.
+    Check generation: scan target columns for known SCD2 column name patterns.
+    """
+    transform_types = {t.type for t in parse_result.transformations}
+    if "Update Strategy" not in transform_types:
+        return False, []
+
+    checks: list[str] = []
+
+    # Look for SCD2-pattern columns in target fields
+    all_target_fields = [
+        f.name for target in parse_result.targets for f in target.fields
+    ]
+
+    current_flag_cols = [c for c in all_target_fields if _SCD2_CURRENT_FLAG_RE.search(c)]
+    eff_start_cols = [c for c in all_target_fields if _SCD2_EFF_START_RE.search(c)]
+    eff_end_cols = [c for c in all_target_fields if _SCD2_EFF_END_RE.search(c)]
+
+    tgt_name = parse_result.target_table_names[0] if parse_result.target_table_names else "<TARGET>"
+
+    # Current-row isolation check
+    if current_flag_cols:
+        col = current_flag_cols[0]
+        checks.append(
+            f"Current-row count: SELECT COUNT(*) FROM {tgt_name} WHERE {col} = 1"
+        )
+        checks.append(
+            f"Orphan check: SELECT COUNT(*) FROM {tgt_name} WHERE {col} NOT IN (0, 1)"
+        )
+    else:
+        checks.append(
+            "WARNING: No current-flag column detected. "
+            "Manually verify current-row isolation strategy."
+        )
+
+    # Effective-date range check
+    if eff_start_cols and eff_end_cols:
+        start_col = eff_start_cols[0]
+        end_col = eff_end_cols[0]
+        checks.append(
+            f"Date range integrity: SELECT COUNT(*) FROM {tgt_name} "
+            f"WHERE {end_col} < {start_col}"
+        )
+        checks.append(
+            f"Open-ended rows: SELECT COUNT(*) FROM {tgt_name} WHERE {end_col} IS NULL "
+            f"-- should equal current-record count"
+        )
+    elif eff_start_cols:
+        checks.append(
+            f"Effective start found ({eff_start_cols[0]}) but no end column detected. "
+            "Validate open-record convention manually."
+        )
+    else:
+        checks.append(
+            "WARNING: No effective-date columns detected. "
+            "Confirm SCD2 date tracking mechanism."
+        )
+
+    # Row-count note: SCD2 target rows SHOULD exceed source rows (history)
+    checks.append(
+        f"Row ratio: target row count SHOULD be ≥ source row count "
+        f"(SCD2 retains historical rows). "
+        f"SELECT COUNT(*) FROM {tgt_name} vs source count."
+    )
+
+    return True, checks
+
+
 def _build_mapping_reconciliation(
     parse_result: MappingParseResult,
     key_hint: str,
@@ -189,17 +283,25 @@ def _build_mapping_reconciliation(
 
     tgt_name = parse_result.target_table_names[0] if parse_result.target_table_names else ""
 
+    # v1.4 — SCD2 awareness
+    is_scd2, scd2_checks = _detect_scd2(parse_result)
+    pattern = "SCD2" if is_scd2 else "STANDARD"
+    # For SCD2: suppress naive row-count-match expectation
+    row_count_check = not is_scd2
+
     return MappingReconciliation(
         mapping_name=parse_result.mapping_name,
         source_tables=parse_result.source_table_names,
         target_table=tgt_name,
         join_key=join_keys,
         column_checks=column_checks,
-        row_count_check=True,
+        row_count_check=row_count_check,
         null_checks=null_checks,
         suggested_sql=suggested_sql,
-        notes="",
+        notes="SCD2 pattern detected — target row count will exceed source (history rows retained)." if is_scd2 else "",
         ai_annotated=False,
+        reconciliation_pattern=pattern,
+        scd2_checks=scd2_checks,
     )
 
 

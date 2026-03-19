@@ -67,6 +67,7 @@ def _write_mapping_checks(ws, manifest: "ReconciliationManifest") -> None:
         "Column Checks",
         "Null Checks",
         "Row Count?",
+        "Pattern",
         "AI Annotated",
         "Notes / Caveats",
     ]
@@ -76,8 +77,10 @@ def _write_mapping_checks(ws, manifest: "ReconciliationManifest") -> None:
 
     alt_fill = PatternFill(fill_type="solid", fgColor=_ALT_FILL)
     ai_fill = PatternFill(fill_type="solid", fgColor=_AI_FILL)
+    scd2_fill = PatternFill(fill_type="solid", fgColor="FFF2CC")  # amber for SCD2
 
     for i, m in enumerate(manifest.mappings, start=2):
+        pattern = getattr(m, "reconciliation_pattern", "STANDARD")
         row = [
             m.mapping_name,
             ", ".join(m.source_tables) if m.source_tables else "—",
@@ -85,19 +88,28 @@ def _write_mapping_checks(ws, manifest: "ReconciliationManifest") -> None:
             ", ".join(m.join_key) if m.join_key else "—",
             ", ".join(m.column_checks[:8]) if m.column_checks else "—",
             ", ".join(m.null_checks) if m.null_checks else "—",
-            "Yes" if m.row_count_check else "No",
+            "Yes" if m.row_count_check else "No (SCD2)" if pattern == "SCD2" else "No",
+            pattern,
             "Yes" if m.ai_annotated else "No",
             m.notes or "",
         ]
         ws.append(row)
-        fill = ai_fill if m.ai_annotated else (alt_fill if i % 2 == 0 else None)
+        # Fill priority: AI > SCD2 > alternating
+        if m.ai_annotated:
+            fill = ai_fill
+        elif pattern == "SCD2":
+            fill = scd2_fill
+        elif i % 2 == 0:
+            fill = alt_fill
+        else:
+            fill = None
         if fill:
             for col in range(1, len(headers) + 1):
                 ws.cell(row=i, column=col).fill = fill
         # Wrap notes column
-        ws.cell(row=i, column=9).alignment = Alignment(wrap_text=True)
+        ws.cell(row=i, column=len(headers)).alignment = Alignment(wrap_text=True)
 
-    _set_col_widths(ws, [35, 25, 25, 25, 45, 30, 10, 12, 55])
+    _set_col_widths(ws, [35, 25, 25, 25, 45, 30, 12, 10, 12, 55])
     ws.row_dimensions[1].height = 20
 
 
@@ -214,7 +226,46 @@ def generate_reconciliation_xlsx(manifest: "ReconciliationManifest") -> BytesIO:
     ws3 = wb.create_sheet()
     _write_suggested_sql(ws3, manifest)
 
+    # v1.4: SCD2 Checks sheet (only if any SCD2 mappings exist)
+    scd2_mappings = [m for m in manifest.mappings if getattr(m, "reconciliation_pattern", "") == "SCD2"]
+    if scd2_mappings:
+        ws4 = wb.create_sheet()
+        _write_scd2_checks(ws4, scd2_mappings)
+
     buf = BytesIO()
     wb.save(buf)
     buf.seek(0)
     return buf
+
+
+def _write_scd2_checks(ws, scd2_mappings: list) -> None:
+    """Sheet 4 — SCD2-specific validation checks."""
+    ws.title = "SCD2 Checks"
+
+    headers = ["Mapping Name", "Target Table", "SCD2 Validation Check"]
+    ws.append(headers)
+    _style_header_row(ws, 1, len(headers), fill_hex="7B2D8B")  # purple for SCD2 sheet
+    ws.freeze_panes = "A2"
+
+    alt_fill = PatternFill(fill_type="solid", fgColor="F3E5F5")  # light purple alt rows
+
+    row_num = 2
+    for m in scd2_mappings:
+        scd2_checks = getattr(m, "scd2_checks", [])
+        if not scd2_checks:
+            scd2_checks = ["No specific SCD2 checks generated — review manually."]
+        for check in scd2_checks:
+            ws.append([
+                m.mapping_name if scd2_checks.index(check) == 0 else "",
+                m.target_table or "—" if scd2_checks.index(check) == 0 else "",
+                check,
+            ])
+            if row_num % 2 == 0:
+                for col in range(1, len(headers) + 1):
+                    ws.cell(row=row_num, column=col).fill = alt_fill
+            ws.cell(row=row_num, column=3).alignment = Alignment(wrap_text=True, vertical="top")
+            ws.row_dimensions[row_num].height = 30
+            row_num += 1
+
+    _set_col_widths(ws, [35, 25, 120])
+    ws.row_dimensions[1].height = 20
