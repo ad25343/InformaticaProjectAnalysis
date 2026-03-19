@@ -85,7 +85,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="InformaticaProjectAnalysis",
-    version="1.6.0",
+    version="1.7.0",
     description="Informatica PowerCenter project analysis and pattern grouping tool",
     lifespan=lifespan,
 )
@@ -1019,3 +1019,168 @@ if __name__ == "__main__":
         reload=True,
         log_level=settings.log_level.lower(),
     )
+
+
+# ---------------------------------------------------------------------------
+# v1.7 Persona-Aware Reports
+# ---------------------------------------------------------------------------
+
+@app.get("/api/reports/executive")
+def get_executive_pdf(
+    job_id: str = Query(..., description="Job to report on"),
+    current_user: UserPublic = Depends(
+        require_role(UserRole.TECH_LEAD, UserRole.MANAGER)
+    ),
+):
+    """
+    Executive Summary PDF — MANAGER and TECH_LEAD only.
+
+    One-page leadership view: status signal, key metrics, complexity
+    heatmap, effort estimate, and review status.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    from app.backend.agents.executive_pdf import generate_executive_pdf  # noqa: PLC0415
+
+    buf = generate_executive_pdf(job)
+    filename = f"{job.project_name}_executive_summary.pdf"
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/reports/developer")
+def get_developer_assignment_sheet(
+    job_id: str = Query(..., description="Job to report on"),
+    current_user: UserPublic = Depends(
+        require_role(UserRole.TECH_LEAD, UserRole.DEVELOPER)
+    ),
+):
+    """
+    Developer Assignment Sheet — DEVELOPER (own rows) and TECH_LEAD (all rows).
+
+    Excel workbook with one row per mapping assignment, filtered by
+    caller username when the caller is a DEVELOPER.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    from app.backend.agents.assignment_sheet import generate_assignment_sheet  # noqa: PLC0415
+
+    is_lead = current_user.role == UserRole.TECH_LEAD
+    buf = generate_assignment_sheet(
+        job,
+        viewer_username=current_user.username,
+        is_tech_lead=is_lead,
+    )
+    filename = (
+        f"{job.project_name}_assignments_all.xlsx"
+        if is_lead
+        else f"{job.project_name}_assignments_{current_user.username}.xlsx"
+    )
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/reports/portfolio")
+def get_portfolio_pdf(
+    current_user: UserPublic = Depends(
+        require_role(UserRole.TECH_LEAD, UserRole.ANALYST)
+    ),
+):
+    """
+    Portfolio PDF — ANALYST and TECH_LEAD only.
+
+    Programme-wide view across all analysis jobs: per-project status,
+    combined effort estimates, and portfolio risk signal.
+    """
+    jobs = orchestrator.list_jobs()
+
+    from app.backend.agents.portfolio_pdf import generate_portfolio_pdf  # noqa: PLC0415
+    from datetime import datetime, timezone  # noqa: PLC0415
+
+    buf = generate_portfolio_pdf(jobs)
+    now_tag = datetime.now(timezone.utc).strftime("%Y%m%d")
+    filename = f"migration_portfolio_{now_tag}.pdf"
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/reports/{report_type}")
+def report_router(
+    report_type: str,
+    job_id: str | None = Query(default=None),
+    current_user: UserPublic = Depends(get_current_user),
+):
+    """
+    Generic report router — maps report_type to concrete endpoints.
+
+    Types recognised:
+      executive   → Executive Summary PDF  (MANAGER, TECH_LEAD)
+      developer   → Developer Assignment Sheet  (DEVELOPER, TECH_LEAD)
+      portfolio   → Portfolio PDF  (ANALYST, TECH_LEAD)
+      techlead    → Strategy PDF alias  (TECH_LEAD)
+
+    Unknown types return 400.
+    """
+    _ROLE_MAP: dict[str, set[UserRole]] = {
+        "executive":  {UserRole.TECH_LEAD, UserRole.MANAGER},
+        "developer":  {UserRole.TECH_LEAD, UserRole.DEVELOPER},
+        "portfolio":  {UserRole.TECH_LEAD, UserRole.ANALYST},
+        "techlead":   {UserRole.TECH_LEAD},
+    }
+
+    if report_type not in _ROLE_MAP:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown report type '{report_type}'. "
+                   f"Valid types: {sorted(_ROLE_MAP)}",
+        )
+
+    allowed = _ROLE_MAP[report_type]
+    if current_user.role not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Role {current_user.role.value} cannot access '{report_type}' reports.",
+        )
+
+    # Delegate to specific endpoint logic
+    if report_type == "executive":
+        return get_executive_pdf(job_id=job_id, current_user=current_user)
+    if report_type == "developer":
+        return get_developer_assignment_sheet(
+            job_id=job_id, current_user=current_user)
+    if report_type == "portfolio":
+        return get_portfolio_pdf(current_user=current_user)
+    if report_type == "techlead":
+        if job_id is None:
+            raise HTTPException(
+                status_code=400, detail="job_id is required for 'techlead' report.")
+        job = orchestrator.get_job(job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=404, detail=f"Job not found: {job_id}")
+        if job.strategy is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Strategy not yet generated. Job status: {job.status}",
+            )
+        from app.backend.agents.pdf_generator import generate_strategy_pdf  # noqa: PLC0415
+        buf = generate_strategy_pdf(job)
+        filename = f"{job.project_name}_strategy.pdf"
+        return StreamingResponse(
+            buf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
