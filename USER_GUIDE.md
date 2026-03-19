@@ -1,7 +1,7 @@
 # InformaticaProjectAnalysis — User Guide
 
-**Version:** 0.1.0
-**Last Updated:** 2026-03-09
+**Version:** 1.0.0
+**Last Updated:** 2026-03-19
 
 ---
 
@@ -170,9 +170,12 @@ The `*.project.yaml` file is the single input that drives the entire analysis.
 Source types:
 
 - **folder** — local directory path; the tool scans recursively using scope globs
-- **repo** — Git repository URL with optional `branch` and `path` fields
-- **zip** — uploaded ZIP archive; extracted and scanned
-- **s3** — S3 bucket path; objects pulled and scanned
+- **repo** — Git repository URL; shallow-cloned via GitPython. Optional `branch` and
+  `path` (subfolder within repo) fields. Temp dir cleaned up after analysis.
+- **zip** — uploaded ZIP archive via `POST /api/projects/zip` (multipart form). Path
+  traversal protection; size capped at `MAX_UPLOAD_SIZE_MB` (default 500 MB).
+- **s3** — S3 bucket path; objects pulled and scanned (bring your own credentials via
+  AWS env vars)
 
 ### `scope` Section
 
@@ -195,7 +198,9 @@ Controls which files within the source are included in the analysis.
 | `confidence_threshold` | `0.7` | Below this, mappings are flagged for human review |
 | `detect_shared_assets` | `true` | Identify tables referenced by multiple mappings |
 | `build_dependency_dag` | `true` | Build cross-mapping dependency graph (DAG = Directed Acyclic Graph) |
-| `classify_expressions` | `true` | Use AI to classify expression complexity |
+| `classify_expressions` | `true` | Use AI to classify Expression transformation port complexity |
+| `interpret_sql` | `true` | Use AI to extract structured intent from Source Qualifier SQL overrides |
+| `ai_refine_confidence` | `false` | Use AI to re-score MEDIUM/LOW group member confidence levels (slower; requires API key) |
 
 ### `review` Section
 
@@ -204,17 +209,22 @@ strategy document and audit trail.
 
 ### `notifications` Section (optional)
 
+This section is a config convenience; the actual webhook is configured via environment
+variables (`WEBHOOK_URL`, `WEBHOOK_SECRET`). When set, the server POSTs signed events
+to the webhook URL automatically — no config section required.
+
 | Field | Description |
 |---|---|
-| `webhook_url` | Slack/Teams webhook for status notifications |
+| `webhook_url` | Slack/Teams/custom webhook for status notifications |
 | `events` | Which events trigger notifications (analysis complete, strategy ready, review approved) |
 
 ---
 
 ## How the Analysis Works
 
-The analysis runs in five phases. You can watch progress in real time via the UI or
-the SSE stream endpoint.
+The analysis runs in five phases. You can watch progress in real time via the progress
+bar in the UI (powered by the SSE endpoint `GET /api/projects/{id}/progress`) or by
+consuming that endpoint directly.
 
 ### Phase 1 — Discovery
 
@@ -230,12 +240,21 @@ From the individual parse results, the tool builds a project-level graph:
 - **Shared assets** — tables that appear as lookup sources in multiple mappings.
 - **Repeated expressions** — expression logic that appears verbatim across many mappings.
 
-AI assists with elements the parser cannot classify deterministically: custom SQL
-interpretation, expression complexity classification, mapplet behavior inference,
-and implicit dependency detection.
+**Parse cache:** results are keyed by SHA-256 of file content. On re-analysis, only
+new or changed files are re-parsed. The cache lives in the SQLite database at `DB_PATH`.
 
-Parse results are cached by file content hash (SHA-256). On re-analysis, only
-new or changed files are re-parsed.
+**AI-assisted interpretation (Phase 1.1):** If `interpret_sql` is enabled, Source
+Qualifier SQL overrides are sent to Claude to extract structured intent: `source_tables`,
+`join_conditions`, `filter_logic`, `business_intent`. Results are stored on each
+`MappingParseResult` and included in the strategy JSON.
+
+**AI expression classification (Phase 2.1):** If `classify_expressions` is enabled,
+non-trivial Expression transformation ports are classified into:
+`SIMPLE_CALC`, `LOOKUP_CHAIN`, `CUSTOM_FUNCTION`, `SQL_OVERRIDE`, `REGEX_TRANSFORM`, `UNKNOWN`.
+
+**AI confidence refinement (Phase 2.2):** If `ai_refine_confidence` is enabled, Claude
+re-evaluates each MEDIUM or LOW group member: "does this mapping structurally fit this
+group?" Updated confidence and reason are stored on the group member.
 
 ### Phase 2 — Pattern Grouping
 
@@ -336,13 +355,13 @@ with member count and confidence indicator. Selecting a group shows:
 
 ### Dependency Graph (Both Audiences)
 
-Interactive dependency graph (DAG) visualization. Nodes are mappings, colored by pattern group.
-Edges are dependencies. Click a node to see its upstream dependencies, downstream
-dependents, and error propagation impact ("if this fails, N downstream mappings
-are affected").
+Interactive dependency graph (vis-network) visualization. Nodes are mappings, colored by
+execution stage. Shared assets appear as diamond-shaped nodes. Click a node to see its
+upstream dependencies, downstream dependents, and shared assets in the detail panel on
+the right.
 
-Execution stages are highlighted so you can see which mappings run in parallel
-and where serialization is required.
+Execution stages are highlighted so you can see which mappings run in parallel and where
+serialization is required.
 
 ---
 
@@ -366,8 +385,22 @@ WATCHER_POLL_INTERVAL_SECS=30
 
 ### CI/CD
 
-A pipeline step posts the project config via API. The strategy document can be
-retrieved as a build artifact. Review happens in the UI or through the API.
+A pipeline step posts the project config via `POST /api/projects/trigger` with an inline
+JSON body. The endpoint requires `X-API-Key` when `API_KEY` is set in the environment.
+The strategy document and other artifacts can be retrieved via
+`GET /api/projects/{id}/artifacts`.
+
+```bash
+curl -X POST http://localhost:8090/api/projects/trigger \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $API_KEY" \
+  -d '{
+    "project_name": "MyProject",
+    "source_type": "folder",
+    "source_location": "/path/to/exports",
+    "previous_job_id": "abc123"
+  }'
+```
 
 ---
 
@@ -381,6 +414,39 @@ When you re-run analysis on a project that has changed:
 - Previous human decisions (overrides, confirmations, notes) are preserved
   unless the underlying XML changed
 - The strategy document includes a diff section showing what changed
+
+---
+
+## Webhooks
+
+When `WEBHOOK_URL` is set, the server automatically POSTs signed JSON events to that URL
+at key lifecycle points.
+
+**Events:**
+
+| Event | When |
+|---|---|
+| `analysis_started` | Job begins running |
+| `analysis_complete` | Job reaches PENDING_REVIEW |
+| `analysis_failed` | Job fails with an error |
+| `review_approved` | Strategy approved |
+| `review_rejected` | Strategy rejected |
+
+**Payload format:**
+
+```json
+{ "event": "analysis_complete", "job_id": "abc123", "project_name": "MyProject" }
+```
+
+**Signature:** every request includes an `X-Signature-SHA256` header containing the
+HMAC-SHA256 hex digest of the JSON body, signed with `WEBHOOK_SECRET`. Verify on
+your end:
+
+```python
+import hashlib, hmac
+digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+assert digest == request.headers["X-Signature-SHA256"]
+```
 
 ---
 
@@ -407,20 +473,24 @@ See SECURITY.md for the full threat/defence matrix.
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/projects` | Upload project config and start analysis |
-| `POST` | `/api/projects/folder` | Start analysis from a folder path |
-| `GET` | `/api/projects` | List all analysis jobs |
+| `POST` | `/api/projects` | Upload project config YAML and start analysis |
+| `POST` | `/api/projects/folder` | Start analysis from a local folder path |
+| `POST` | `/api/projects/zip` | Upload ZIP archive (multipart/form-data) and start analysis |
+| `POST` | `/api/projects/trigger` | CI/CD trigger — inline JSON config. Requires `X-API-Key`. |
+| `GET` | `/api/projects` | List all jobs (`?limit=N&offset=M` for pagination) |
 | `GET` | `/api/projects/{id}` | Get analysis job state |
-| `GET` | `/api/projects/{id}/stream` | SSE progress stream |
+| `GET` | `/api/projects/{id}/progress` | SSE progress stream (`text/event-stream`) |
 | `GET` | `/api/projects/{id}/strategy.json` | Download strategy JSON |
 | `GET` | `/api/projects/{id}/strategy.pdf` | Download strategy PDF |
-| `GET` | `/api/projects/{id}/strategy.xlsx` | Download strategy Excel |
+| `GET` | `/api/projects/{id}/strategy.xlsx` | Download strategy Excel workbook |
+| `GET` | `/api/projects/{id}/diff` | Mapping diff vs previous job for same project |
+| `GET` | `/api/projects/{id}/artifacts` | List available download formats (JSON/XLSX/PDF) |
 | `POST` | `/api/projects/{id}/review` | Submit review decision (APPROVE / REJECT) |
-| `POST` | `/api/projects/{id}/override` | Submit mapping override |
+| `POST` | `/api/projects/{id}/override` | Submit mapping override (CONFIRM / MOVE / INDIVIDUALIZE) |
 | `GET` | `/api/projects/{id}/graph` | Get dependency graph data |
 | `GET` | `/api/projects/{id}/groups` | Get pattern groups with members |
 | `GET` | `/api/projects/{id}/groups/{gid}` | Get single group detail |
-| `POST` | `/api/projects/{id}/deliver` | Trigger strategy delivery |
+| `POST` | `/api/projects/{id}/groups/{gid}/notes` | Add reviewer note to a group |
 | `GET` | `/api/audit` | Audit trail of all review decisions |
 | `GET` | `/api/health` | Liveness + readiness probe |
 
@@ -433,13 +503,23 @@ See `.env.example` for the full list with descriptions.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | Yes | — | API key for AI-assisted analysis |
-| `SECRET_KEY` | Yes | — | Session cookie signing key |
+| `ANTHROPIC_API_KEY` | Yes* | — | API key for AI-assisted analysis (*not required if all AI features disabled) |
 | `PORT` | No | `8090` | Server port |
 | `HOST` | No | `127.0.0.1` | Server bind address |
 | `DB_PATH` | No | `app/data/analysis.db` | SQLite database path |
-| `CLAUDE_MODEL` | No | `claude-sonnet-4-20250514` | Model for AI analysis |
+| `CLAUDE_MODEL` | No | `claude-sonnet-4-5` | Model for AI analysis |
 | `LOG_LEVEL` | No | `INFO` | Logging level |
+| `CORS_ORIGINS` | No | `*` | Space-separated allowed origins for CORS |
+| `HTTPS_MODE` | No | `false` | Enable HSTS header (`true` in production) |
+| `API_KEY` | No | — | When set, all write endpoints require `X-API-Key` header |
+| `WATCHER_ENABLED` | No | `false` | Enable folder watcher for auto-triggered analysis |
+| `WATCHER_DIR` | No | `./watch` | Directory polled by the watcher |
+| `WATCHER_POLL_INTERVAL_SECS` | No | `30` | How often the watcher scans (seconds) |
+| `WEBHOOK_URL` | No | — | URL to POST signed event notifications to |
+| `WEBHOOK_SECRET` | No | — | HMAC-SHA256 signing secret for webhook payloads |
+| `WEBHOOK_TIMEOUT_SECS` | No | `10` | HTTP timeout for webhook POST requests |
+| `MAX_UPLOAD_SIZE_MB` | No | `500` | Maximum ZIP upload size |
+| `OUTPUT_DIR` | No | `app/data/output` | Directory for extracted uploads and generated files |
 
 ---
 

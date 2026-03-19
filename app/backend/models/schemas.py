@@ -7,7 +7,6 @@ All data structures used across the analysis pipeline.
 from __future__ import annotations
 
 import enum
-from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -54,6 +53,18 @@ class OverrideAction(str, enum.Enum):
 class ReviewDecision(str, enum.Enum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+
+
+class ComplexityBand(str, enum.Enum):
+    LOW = "LOW"        # Simple parametric ETL — no joins, trivial expressions
+    MEDIUM = "MEDIUM"  # SQL override or moderate expressions
+    HIGH = "HIGH"      # Multi-source joins, SCD2, LOOKUP chains, custom logic
+
+
+class TargetPlatform(str, enum.Enum):
+    DBT = "dbt"           # Declarative SQL model — best for SELECT/aggregate patterns
+    PYSPARK = "pyspark"   # Distributed — best for fact/star-schema loads, large volumes
+    PYTHON = "python"     # Imperative — best for procedural/custom-logic mappings
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +201,9 @@ class MappingParseResult(BaseModel):
     transformations: list[TransformationDef] = Field(default_factory=list)
     parameters: list[ParameterDef] = Field(default_factory=list)
     parse_errors: list[str] = Field(default_factory=list)
+    # AI-enriched fields (populated by AI agents if enabled)
+    expression_classifications: dict[str, str] = Field(default_factory=dict)
+    sql_interpretations: dict[str, dict] = Field(default_factory=dict)
 
     @property
     def mapping_name(self) -> str:
@@ -277,6 +291,11 @@ class GroupMember(BaseModel):
     variation_tier: VariationTier = VariationTier.TIER_1
     variation_notes: str | None = None
     override: str | None = None
+    # v1.2
+    complexity_band: ComplexityBand = ComplexityBand.LOW
+    recommended_platform: TargetPlatform = TargetPlatform.DBT
+    complexity_signals: list[str] = Field(default_factory=list)
+    estimated_effort_hours: float = 0.0
 
 
 class PatternGroup(BaseModel):
@@ -286,6 +305,7 @@ class PatternGroup(BaseModel):
     members: list[GroupMember] = Field(default_factory=list)
     externalized_params: list[str] = Field(default_factory=list)
     template_hints: str = ""
+    notes: list[dict] = Field(default_factory=list)
 
     @property
     def member_count(self) -> int:
@@ -313,6 +333,10 @@ class StrategySummary(BaseModel):
     template_candidates: int
     unique_mappings: int
     scope_reduction_pct: float
+    # v1.2 — complexity + effort
+    complexity_breakdown: dict[str, int] = Field(default_factory=dict)  # {"LOW": n, "MEDIUM": n, "HIGH": n}
+    platform_breakdown: dict[str, int] = Field(default_factory=dict)    # {"dbt": n, "pyspark": n, "python": n}
+    total_estimated_hours: float = 0.0
 
 
 class StrategyJSON(BaseModel):
@@ -381,7 +405,17 @@ class AnalysisSettings(BaseModel):
     confidence_threshold: float = 0.7
     detect_shared_assets: bool = True
     build_dependency_dag: bool = True
-    classify_expressions: bool = True
+    classify_expressions: bool = False  # AI feature — off by default
+    interpret_sql: bool = True          # AI feature — on by default
+    ai_refine_confidence: bool = False  # AI feature — off by default (adds latency)
+    # v1.1
+    generate_reconciliation_manifest: bool = True
+    reconciliation_key_hint: str = r".*_ID$"  # regex for identifying join-key columns
+    # v1.2
+    classify_complexity: bool = True  # deterministic — no AI needed
+    effort_hours_per_band: dict[str, float] = Field(
+        default_factory=lambda: {"LOW": 4.0, "MEDIUM": 12.0, "HIGH": 32.0}
+    )
 
 
 class Reviewer(BaseModel):
@@ -419,6 +453,7 @@ class ProjectConfig(BaseModel):
         version: str = "1.0"
         owner: str = ""
         description: str = ""
+        programme: str = ""  # v1.5 — portfolio grouping key
 
     project: ProjectMeta
     source: ProjectSource
@@ -427,6 +462,105 @@ class ProjectConfig(BaseModel):
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     notifications: NotificationConfig = Field(default_factory=NotificationConfig)
+
+
+# ---------------------------------------------------------------------------
+# Workflow Models (v1.3)
+# ---------------------------------------------------------------------------
+
+class SessionDef(BaseModel):
+    """Single Session task from a workflow XML."""
+    session_name: str
+    mapping_name: str
+    commit_type: str = "Source"
+    commit_interval: int = 10000
+    pre_sql: str = ""
+    post_sql: str = ""
+    is_valid: bool = True
+
+
+class WorkflowDef(BaseModel):
+    """A WORKFLOW element and its session→mapping linkage."""
+    workflow_name: str
+    is_enabled: bool = True
+    sessions: list[SessionDef] = Field(default_factory=list)
+
+    @property
+    def mapping_names(self) -> list[str]:
+        return [s.mapping_name for s in self.sessions if s.mapping_name]
+
+
+class WorkflowParseResult(BaseModel):
+    """Parse output for a single workflow XML file."""
+    file_path: str
+    file_hash: str
+    workflows: list[WorkflowDef] = Field(default_factory=list)
+    parse_errors: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Reconciliation Models (v1.1)
+# ---------------------------------------------------------------------------
+
+class SuggestedSQL(BaseModel):
+    """Row-count and mismatch SQL snippets for a mapping's reconciliation."""
+    source_count: str = ""
+    target_count: str = ""
+    mismatch_check: str = ""
+
+
+class MappingReconciliation(BaseModel):
+    """Per-mapping reconciliation test plan derived from parse data."""
+    mapping_name: str
+    source_tables: list[str] = Field(default_factory=list)
+    target_table: str = ""
+    join_key: list[str] = Field(default_factory=list)
+    column_checks: list[str] = Field(default_factory=list)
+    row_count_check: bool = True
+    null_checks: list[str] = Field(default_factory=list)
+    suggested_sql: SuggestedSQL = Field(default_factory=SuggestedSQL)
+    # Populated by AI annotation when SQL overrides or complex expressions are present
+    notes: str = ""
+    ai_annotated: bool = False
+    # v1.4 — SCD2 awareness
+    reconciliation_pattern: str = "STANDARD"  # STANDARD | SCD2
+    scd2_checks: list[str] = Field(default_factory=list)  # SCD2-specific validations
+
+
+class GroupReconciliationMember(BaseModel):
+    """One mapping's parameterized values within a group template."""
+    mapping_name: str
+    source_table: str = ""
+    target_table: str = ""
+    join_key: str = ""
+
+
+class GroupReconciliationTemplate(BaseModel):
+    """Group-level reconciliation template — one set of checks, parameterized."""
+    group_id: str
+    group_name: str
+    description: str = ""
+    parameterised_by: list[str] = Field(default_factory=list)
+    members: list[GroupReconciliationMember] = Field(default_factory=list)
+
+
+class ReconciliationManifest(BaseModel):
+    """Full reconciliation manifest for a project — all mappings + group templates."""
+    job_id: str
+    project_name: str
+    generated_at: str = ""
+    mapping_count: int = 0
+    mappings: list[MappingReconciliation] = Field(default_factory=list)
+    group_templates: list[GroupReconciliationTemplate] = Field(default_factory=list)
+
+
+class ReconciliationResult(BaseModel):
+    """Optional POST-back from the conversion tool reporting test outcomes."""
+    job_id: str
+    mapping_name: str
+    result: str  # PASS | FAIL | PARTIAL
+    notes: str = ""
+    tested_at: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -452,3 +586,36 @@ class AnalysisJob(BaseModel):
     unique_mappings: list[UniqueMapping] = Field(default_factory=list)
     strategy: StrategyJSON | None = None
     review: ReviewRecord | None = None
+    audit_trail: list[dict] = Field(default_factory=list)
+    # v0.3.0+
+    preserved_overrides: list[dict] = Field(default_factory=list)
+    diff_report: dict | None = None
+    # v1.1+
+    reconciliation_manifest: ReconciliationManifest | None = None
+    reconciliation_results: list[ReconciliationResult] = Field(default_factory=list)
+    # v1.3+
+    workflow_parse_results: list[WorkflowParseResult] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# API Request Models
+# ---------------------------------------------------------------------------
+
+class ReviewRequest(BaseModel):
+    """POST body for /api/projects/{job_id}/review"""
+    decision: ReviewDecision
+    reviewer_name: str
+    reviewer_role: str = ""
+    notes: str = ""
+
+
+class OverrideRequest(BaseModel):
+    """POST body for /api/projects/{job_id}/override"""
+    overrides: list[MappingOverride]
+    reviewer_name: str
+
+
+class GroupNoteRequest(BaseModel):
+    """POST body for /api/projects/{job_id}/groups/{group_id}/notes"""
+    note: str
+    reviewer_name: str

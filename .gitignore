@@ -33,6 +33,7 @@ yarn-error.log*
 *.db-journal
 *.db-wal
 *.db-shm
+app/data/
 
 # Logs
 logs/

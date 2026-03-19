@@ -3,7 +3,6 @@ Integration test — runs the full analysis pipeline against the
 FirstBank 50-mapping sample project.
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -30,11 +29,16 @@ def main():
     # Override source location to local path (config has user's absolute path)
     local_data = config_path.parent
     job.project_config.source.location = str(local_data)
+    orch.update_job_config(job.job_id, job.project_config)
+
     print(f"Job ID: {job.job_id}")
     print(f"Project: {job.project_name}")
     print()
 
     orch.run_analysis(job.job_id)
+
+    # Re-fetch from DB to get final state
+    job = orch.get_job(job.job_id)
 
     # Results
     print("=" * 70)
@@ -49,7 +53,7 @@ def main():
     # Project graph
     if job.project_graph:
         eg = job.project_graph
-        print(f"Project graph:")
+        print("Project graph:")
         print(f"  Sources: {len(eg.all_sources)}")
         print(f"  Targets: {len(eg.all_targets)}")
         print(f"  Dependency edges: {len(eg.dependency_edges)}")
@@ -100,6 +104,13 @@ def main():
         for i, stage in enumerate(job.strategy.execution_order):
             print(f"  Stage {i}: {', '.join(stage)}")
         print()
+
+    # Test Excel generation
+    print("Testing Excel generation...")
+    from app.backend.agents.excel_generator import generate_strategy_workbook
+    buf = generate_strategy_workbook(job)
+    print(f"  Excel workbook size: {len(buf.getvalue())} bytes")
+    print()
 
     print("DONE")
 
