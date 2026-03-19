@@ -1,8 +1,9 @@
 # InformaticaProjectAnalysis — Design Document
 
-**Status:** Ideation
+**Status:** Implemented — v1.0.0
 **Author:** ad25343
 **Created:** 2026-03-09
+**Last Updated:** 2026-03-19
 
 > **Bottom line:** Pre-conversion analysis for teams migrating from Informatica
 > PowerCenter to open code. Analyzes all mapping XMLs together — not one at a time —
@@ -584,3 +585,169 @@ Execution stages highlighted. Critical path shown. Error propagation paths visib
 
 All three views are React components. PDF and Excel exports are generated from
 the same data model that powers the UI.
+
+The dependency graph view uses **vis-network v9.1.9** (CDN, not vis.js 4.x which is
+unmaintained). Nodes are colored by execution stage (hex colors); shared assets render
+as diamonds. Layout: `{ hierarchical: { direction: "UD", sortMethod: "directed" } }`.
+
+---
+
+## 14. Design Decisions — v0.3.0 (AI Enhancement)
+
+### 14.1 AI Agent Architecture
+
+Three optional AI agents run as post-processing steps in the orchestrator thread worker.
+All use `asyncio.run()` which is safe inside a `ThreadPoolExecutor` worker because no
+event loop exists in that thread.
+
+- **Expression Classifier** — batches non-trivial ports (>20 chars or containing function
+  calls) into groups of ≤50. Uses a single Claude call per batch with structured output.
+  Fallback: port classified as `UNKNOWN` on parse failure.
+
+- **SQL Interpreter** — one Claude call per Source Qualifier SQL override. Extracts
+  `source_tables`, `join_conditions`, `filter_logic`, `business_intent`. JSON response
+  only; fallback to `{}` on parse failure. Skips empty SQL.
+
+- **Confidence Refiner** — re-evaluates MEDIUM and LOW group members only (HIGH is
+  already confident). Per-member Claude call asking: "Does this mapping fit this group?"
+  Updated confidence + reason written back to `GroupMember.confidence`.
+
+### 14.2 AI Feature Gating
+
+All three AI agents are gated by `AnalysisSettings` flags. This ensures:
+- Tests run without an `ANTHROPIC_API_KEY` (all flags default to false in test env)
+- Users who want deterministic results can disable AI entirely
+- `ai_refine_confidence` defaults to `false` — it's slower and most projects don't need it
+
+### 14.3 vis-network Graph Design
+
+vis-network was chosen over vis.js 4.x (unmaintained) and d3-dag (no CDN, requires
+build step). The CDN-only constraint (single `index.html`, no build step) made vis-network
+the only viable option for an interactive DAG with click events.
+
+Node click opens a detail panel (upstream/downstream/shared assets) in the existing right
+panel — reuses the same pattern as the Pattern Groups view to minimize frontend state.
+
+---
+
+## 15. Design Decisions — v0.4.0 (Watcher + Incremental)
+
+### 15.1 Parse Cache Design
+
+Cache keyed by SHA-256 of file content (not path). This means:
+- Moving a file doesn't invalidate its cache entry
+- Renaming a file doesn't cause re-parse
+- Only actual content changes trigger re-parse
+
+Cache lives in the SQLite database (same file as jobs). No separate cache store.
+
+### 15.2 Override Preservation
+
+`preserved_overrides` is a list of `{mapping_name, action, target_group}` dicts
+accumulated across runs. After Phase 2 (pattern grouping), the orchestrator replays
+these overrides — re-applying CONFIRM/INDIVIDUALIZE decisions automatically.
+
+If a mapping's XML changed between runs, its preserved override is skipped (the
+underlying evidence changed, so the human decision may no longer be valid). A log
+entry records the skip.
+
+### 15.3 Webhook HMAC Signing
+
+HMAC-SHA256 with `WEBHOOK_SECRET`. The signature covers the full JSON body
+(sorted keys, compact serialization). Signing happens before the HTTP POST in
+`notifier.py`. The receiving system verifies with the same secret.
+
+`asyncio.new_event_loop().run_until_complete(notify(...))` is used from the thread
+worker (not `asyncio.run()`) because `asyncio.run()` would create and destroy a loop,
+but the thread worker may be reused across calls.
+
+### 15.4 Watcher File Lifecycle
+
+```
+watch/
+  *.project.yaml        ← detected by watcher
+  processed/
+    *.project.yaml      ← moved here on success
+  failed/
+    *.project.yaml      ← moved here on error
+    *.project.yaml.error ← error details sidecar
+```
+
+Files are moved atomically (same filesystem). The `.error` sidecar contains the
+exception type, message, and traceback — making failures diagnosable without server logs.
+
+---
+
+## 16. Design Decisions — v0.5.0 (Extended Sources + CI/CD)
+
+### 16.1 Git Source (GitPython)
+
+Shallow clone (`depth=1`) to minimize network I/O. Cloned to a temp dir registered
+with `atexit` for cleanup — cleanup happens even on server crash/SIGKILL.
+
+Branch defaults to the remote HEAD. `path` field (subfolder within repo) is joined
+onto the clone root before glob scanning. This lets you point at a subfolder of a
+monorepo without cloning the whole thing (the whole repo is still cloned at depth=1,
+but only the subfolder is scanned).
+
+### 16.2 ZIP Source
+
+Path traversal protection: every entry path is checked for `..` components before
+extraction. Entries that fail the check are skipped (not rejected — avoids aborting
+on a single bad entry in a large archive).
+
+Size cap enforced at extraction time (not just at upload). Total extracted bytes
+tracked across all entries; extraction aborted if cap exceeded.
+
+### 16.3 API Key Auth
+
+`secrets.compare_digest()` prevents timing attacks. Absent API key in the request
+returns HTTP 401. Invalid key returns HTTP 403. The check is a FastAPI `Depends`
+injected only on write endpoints — read endpoints (GET) remain unauthenticated for
+dashboard access.
+
+---
+
+## 17. Design Decisions — v1.0.0 (Production Ready)
+
+### 17.1 Test Architecture
+
+Three test categories with different isolation levels:
+
+- **Unit** — fully isolated. `temp_db` fixture monkeypatches `_DB_PATH` per function.
+  No real files needed beyond the sample XMLs in `tests/fixtures/`.
+- **API** — FastAPI `TestClient` with module-scoped DB patch. Tests the HTTP layer
+  (routing, serialization, status codes). No real analysis runs.
+- **Integration** — exercises the full pipeline against the FirstBank sample data.
+  Skipped (`pytest.mark.skipif`) when sample data is absent so CI passes on forks
+  that don't include the sample project.
+
+### 17.2 Removing `from __future__ import annotations`
+
+FastAPI + Pydantic v2's `TypeAdapter` resolves type annotations at import time using
+the module's global namespace. `from __future__ import annotations` defers all
+annotations to strings, which breaks `TypeAdapter` resolution for locally-defined
+models in `app/main.py`. Fix: remove the future import from `main.py` and ensure all
+imports are at module top level (PEP 8 compliant anyway).
+
+This does not affect `app/backend/models/schemas.py` or other modules — only the
+file where FastAPI route annotations and Pydantic models are defined together.
+
+### 17.3 Rate Limiting
+
+`slowapi` (Starlette-compatible) at 10 requests/minute on write endpoints. The limit
+applies per-IP using the `X-Forwarded-For` header (set by reverse proxies). In
+direct-connection mode the real IP is used.
+
+Rate limit headers are included in all responses: `X-RateLimit-Limit`,
+`X-RateLimit-Remaining`, `X-RateLimit-Reset`.
+
+### 17.4 Parallel Parsing
+
+`ThreadPoolExecutor(max_workers=4)` activated for projects with ≥8 mapping files.
+Below that threshold the overhead of thread pool coordination exceeds the benefit.
+The threshold is configurable via `PARSE_WORKERS` env var.
+
+Parsing is I/O-bound (XML reads from disk) so thread-based parallelism is appropriate.
+`ProcessPoolExecutor` was considered but rejected due to macOS spawn/asyncio conflicts
+and the overhead of cross-process serialization for small XML files.

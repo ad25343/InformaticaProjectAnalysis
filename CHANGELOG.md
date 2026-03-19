@@ -35,6 +35,161 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Dependencies
 - Added `openpyxl>=3.1,<4.0` to requirements.txt
 
+## [1.0.0] — 2026-03-19
+
+### Added
+- **Full test suite** — 57 tests across unit (43), API (14), and integration (skipped
+  when sample data absent). New modules:
+  `tests/conftest.py` (shared fixtures: `temp_db`, `sample_xml_path`, `sample_yaml_path`),
+  `tests/unit/test_config_parser.py`,
+  `tests/unit/test_mapping_parser.py`,
+  `tests/unit/test_spine_extractor.py`,
+  `tests/unit/test_pattern_grouper.py`,
+  `tests/unit/test_excel_generator.py`,
+  `tests/unit/test_pdf_generator.py`,
+  `tests/unit/test_database.py`,
+  `tests/unit/test_notifier.py`,
+  `tests/integration/test_pipeline.py`,
+  `tests/api/test_endpoints.py`
+- **GitHub Actions CI** (`.github/workflows/ci.yml`) — ubuntu-latest, Python 3.11,
+  pip cache, ruff lint, unit + API tests required, integration tests continue-on-error
+- **`pytest.ini`** — `asyncio_mode = auto`, `filterwarnings = ignore::DeprecationWarning`
+- **Rate limiting** — `slowapi` 10/minute on all write endpoints
+- **Security headers middleware** — `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, HSTS when `HTTPS_MODE=true`
+- **Input validation** — reject `../` in `config_path` and `source_location` parameters
+- **Parallel parsing** — `ThreadPoolExecutor(max_workers=4)` for projects with ≥8 files
+- **Paginated job list** — `GET /api/projects?limit=N&offset=M` query params
+- **CAPABILITIES.md** — functional reference document (what the tool analyzes, all
+  source types, 3-phase pipeline detail, all output types, review workflow, webhooks,
+  metric definitions)
+
+### Changed
+- CORS origins now read from `CORS_ORIGINS` env var (space-separated list); defaults to `*`
+- Removed `from __future__ import annotations` from `app/main.py` (incompatible with
+  Pydantic v2 TypeAdapter + FastAPI route annotation resolution)
+
+### Dependencies
+- Added `slowapi>=0.1.9,<1.0` to requirements.txt
+- Added `pytest>=8.0,<9.0`, `pytest-asyncio>=0.23,<1.0`, `ruff>=0.4,<1.0`
+
+---
+
+## [0.5.0] — 2026-03-19
+
+### Added
+- **Git repository source** — `source.type: repo` clones a Git URL (shallow, depth=1)
+  via GitPython into a temp dir, applies scope globs, then cleans up. Optional `branch`
+  and `path` fields.
+- **ZIP upload source** — `POST /api/projects/zip` accepts `multipart/form-data` with
+  a ZIP file + project config fields. Path traversal validation; size limit from
+  `MAX_UPLOAD_SIZE_MB`.
+- **CI/CD trigger endpoint** — `POST /api/projects/trigger` accepts inline JSON config
+  (`project_name`, `source_type`, `source_location`, `source_branch`, `include`/`exclude`
+  globs, `previous_job_id`). Requires `X-API-Key` header when `API_KEY` env var is set.
+- **API key auth** — `verify_api_key` FastAPI dependency uses `secrets.compare_digest()`
+  on all write endpoints.
+- **Artifacts listing** — `GET /api/projects/{id}/artifacts` lists available download
+  formats (JSON, XLSX, PDF) based on job state.
+
+### Dependencies
+- Added `gitpython>=3.1,<4.0` to requirements.txt
+
+---
+
+## [0.4.0] — 2026-03-19
+
+### Added
+- **Parse cache** — `parse_cache` table in SQLite (`file_hash`, `mapping_name`,
+  `result_json`, `created_at`). SHA-256 keyed. Only new or changed XMLs are re-parsed
+  on incremental runs.
+- **Diff report** — `job.diff_report` compares against the previous job for the same
+  project name. `GET /api/projects/{id}/diff` returns added/removed/changed mappings.
+- **Override preservation** — `job.preserved_overrides` accumulates CONFIRM/INDIVIDUALIZE
+  decisions across runs. Re-applied automatically after Phase 2 on incremental re-analysis
+  unless the underlying XML changed.
+- **Webhook notifier** — `app/backend/notifier.py`. HMAC-SHA256 signed POSTs via
+  `httpx.AsyncClient`. Events: `analysis_started`, `analysis_complete`, `analysis_failed`,
+  `review_approved`, `review_rejected`. Noop when `WEBHOOK_URL` is unset.
+- **Folder watcher** — `app/backend/watcher.py`. Polls a directory for `*.project.yaml`.
+  On detection: creates job and submits to thread pool. Files move to `processed/` or
+  `failed/` (with `.error` sidecar). Enabled via `WATCHER_ENABLED=true`.
+- `list_jobs()` now accepts `limit` and `offset` for pagination.
+- `FolderRequest.previous_job_id` — carry forward `preserved_overrides` across incremental runs.
+
+### Changed
+- Server lifespan migrated from `@app.on_event("startup")` to `@asynccontextmanager`
+  lifespan pattern (FastAPI 0.103+)
+
+### Dependencies
+- Added `httpx>=0.27,<1.0` to requirements.txt
+
+---
+
+## [0.3.0] — 2026-03-19
+
+### Added
+- **AI expression classifier** — `app/backend/agents/expression_classifier.py`.
+  Classifies non-trivial Expression transformation ports (>20 chars or function calls)
+  into: `SIMPLE_CALC`, `LOOKUP_CHAIN`, `CUSTOM_FUNCTION`, `SQL_OVERRIDE`,
+  `REGEX_TRANSFORM`, `UNKNOWN`. Batched ≤50 per Claude call.
+- **AI SQL interpreter** — `app/backend/agents/sql_interpreter.py`.
+  Extracts structured intent from Source Qualifier SQL overrides: `source_tables`,
+  `join_conditions`, `filter_logic`, `business_intent`. Results stored on
+  `MappingParseResult.sql_interpretations`.
+- **AI confidence refiner** — `app/backend/agents/confidence_refiner.py`.
+  Re-scores MEDIUM/LOW group members using Claude: "does this mapping fit this group?"
+  → updated confidence level + reason.
+- **Interactive dependency graph** — vis-network v9.1.9 CDN replacing static stage-lane
+  layout. Hierarchical UD layout, nodes colored by execution stage, shared assets as
+  diamond nodes. Click node → upstream/downstream/shared asset detail panel.
+- **SSE progress bar** — `EventSource` in frontend replaces status polling. `ProgressScreen`
+  component with phase labels and Tailwind width-transition progress bar.
+- `MappingParseResult.expression_classifications` and `.sql_interpretations` fields.
+- `AnalysisSettings.interpret_sql`, `.ai_refine_confidence` settings.
+- `AnalysisJob.preserved_overrides`, `.diff_report` fields.
+- **PDF download button** in Dashboard header alongside JSON/Excel buttons.
+
+### Changed
+- Orchestrator wires AI agents as optional post-processing steps:
+  Phase 1.1: SQL interpretation (if `interpret_sql` enabled)
+  Phase 2: expression classification; confidence refinement (if `ai_refine_confidence` enabled)
+- `asyncio.run()` used safely inside thread pool worker (no existing event loop in thread)
+
+---
+
+## [0.2.0] — 2026-03-18
+
+### Added
+- **SQLite persistence** — jobs now survive server restarts. State stored as
+  zlib-compressed JSON in `app/data/jobs.db` with WAL mode for concurrent reads.
+  New module: `app/backend/db/database.py`
+- **Phase 4 — Human review gate** — tech leads can approve/reject strategies,
+  confirm/move/individualize mapping assignments, and add notes per group.
+  New endpoints: `POST /api/projects/{id}/review`, `POST /api/projects/{id}/override`,
+  `POST /api/projects/{id}/groups/{gid}/notes`. Full audit trail per job.
+- **Excel workbook output** — 5-sheet strategy workbook (Pattern Groups, Dependency
+  Graph, Shared Assets, Per-Mapping Assignments, Risk Flags) via
+  `GET /api/projects/{id}/strategy.xlsx`. New module: `app/backend/agents/excel_generator.py`
+- Review request/response models: `ReviewRequest`, `OverrideRequest`, `GroupNoteRequest`
+- `audit_trail` field on `AnalysisJob` for tracking all review actions
+- `notes` field on `PatternGroup` for reviewer annotations
+- Excel download button in Dashboard header
+- Override controls (Confirm / Move / Individualize) in Pattern Groups view
+- Group notes section with reviewer attribution in Pattern Groups view
+- ReviewGate component wired to real API with reviewer name prompt
+
+### Changed
+- Orchestrator refactored from in-memory dict to SQLite-backed persistence
+- `list_jobs()` now returns lightweight dicts (no state decompression) for speed
+- Version bumped to 0.2.0 in health endpoint and frontend header
+- Integration test updated to work with DB-backed orchestrator
+
+### Dependencies
+- Added `openpyxl>=3.1,<4.0` to requirements.txt
+
+---
+
 ## [Unreleased]
 
 ### Added

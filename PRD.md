@@ -1,9 +1,9 @@
 # Product Requirements Document
 ## InformaticaProjectAnalysis
 
-**Version:** 0.1.0
+**Version:** 1.5.0 (roadmap)
 **Author:** ad25343
-**Last Updated:** 2026-03-09
+**Last Updated:** 2026-03-19
 **License:** CC BY-NC 4.0 — [github.com/ad25343/InformaticaProjectAnalysis](https://github.com/ad25343/InformaticaProjectAnalysis)
 **Contact:** [github.com/ad25343/InformaticaProjectAnalysis/issues](https://github.com/ad25343/InformaticaProjectAnalysis/issues)
 
@@ -125,6 +125,29 @@ The tool observes and surfaces structural characteristics. It does not prescribe
 which target language to use (Python, dbt, PySpark, etc.), which warehouse to
 target, or how to orchestrate the converted pipelines. Those decisions belong to
 the humans reviewing the strategy and the conversion tools they choose.
+
+### What This Tool Does NOT Do
+
+**Out of scope — by design:**
+
+- **Effort / cost estimation.** The tool surfaces complexity distribution and scope
+  reduction figures. It does not translate these into story points, team-weeks,
+  or monetary estimates. Those models are project- and team-specific and belong in
+  your delivery toolchain, not here.
+
+- **Migration wave planning / sprint sequencing.** The dependency DAG gives you
+  safe execution order for *running* the mappings in production. Choosing which
+  mappings to *convert first* (risk management, incremental delivery, team
+  allocation) is a programme management decision, not a structural analysis one.
+
+- **Business criticality / impact scoring.** The tool knows structural complexity
+  but not business importance. Which mapping feeds the overnight regulatory batch?
+  Which one is the CEO dashboard? That context does not exist in the XML files and
+  must come from the organisation. It is not in scope for automated analysis.
+
+- **The actual conversion.** Code generation — producing Python, dbt, PySpark, or
+  any other target — is a separate project. This tool produces the strategy that
+  conversion is executed against.
 
 ---
 
@@ -623,6 +646,20 @@ Error propagation paths visible.
 | `GET` | `/api/projects/{id}/groups` | Get pattern groups with members |
 | `GET` | `/api/projects/{id}/groups/{gid}` | Get single group detail |
 | `POST` | `/api/projects/{id}/deliver` | Trigger strategy delivery |
+| `GET` | `/api/projects/{id}/reconciliation.json` | Reconciliation test manifest (v1.1) |
+| `GET` | `/api/projects/{id}/reconciliation.xlsx` | Reconciliation manifest as Excel (v1.1) |
+| `POST` | `/api/projects/{id}/reconciliation/results` | Ingest test results from conversion tool (v1.1) |
+| `GET` | `/api/schema/strategy/{version}` | Published JSON Schema for strategy output (v1.1) |
+| `GET` | `/api/schema/strategy/changelog` | Schema version history (v1.1) |
+| `GET` | `/api/projects/{id}/tracking` | Get conversion tracking state for all mappings (v1.2) |
+| `PATCH` | `/api/projects/{id}/tracking/{mapping}` | Update conversion status for a mapping (v1.2) |
+| `GET` | `/api/projects/{id}/change-impacts` | Get source-change impact alerts (v1.3) |
+| `POST` | `/api/programmes` | Create a programme grouping multiple jobs (v1.4) |
+| `GET` | `/api/programmes/{name}` | Aggregate portfolio view across programme (v1.4) |
+| `GET` | `/api/programmes/{name}/report.pdf` | Portfolio PDF report (v1.4) |
+| `GET` | `/api/library` | Browse pattern library entries (v1.5) |
+| `GET` | `/api/library/{entry_id}` | Pattern detail with matching project history (v1.5) |
+| `POST` | `/api/library/{entry_id}/suppress` | Suppress library match for current project (v1.5) |
 | `GET` | `/api/audit` | Audit trail of all review decisions |
 | `GET` | `/api/health` | Liveness + readiness probe |
 
@@ -682,6 +719,59 @@ ParseCache
 ├── file_hash           SHA-256 of XML content
 ├── parse_output        Cached parse result JSON
 ├── cached_at           Timestamp
+
+ReconciliationManifest                        [v1.1]
+├── job_id              FK → AnalysisJob
+├── generated_at
+└── entries[]
+    ├── mapping_name
+    ├── source_tables[]
+    ├── target_table
+    ├── join_key[]
+    ├── column_checks[]
+    ├── suggested_sql{}     source_count / target_count / mismatch_check
+    └── ai_notes            Caveats from AI annotation
+
+ConversionTrackingEntry                       [v1.2]
+├── job_id              FK → AnalysisJob (the approved strategy job)
+├── mapping_name
+├── status              NOT_STARTED | IN_PROGRESS | CONVERTED | VALIDATED | BLOCKED | DEFERRED
+├── assignee
+├── notes
+├── last_updated_at
+└── history[]           Append-only list of status transitions
+
+ChangeImpactAlert                             [v1.3]
+├── job_id              FK → AnalysisJob (the re-analysis job)
+├── mapping_name
+├── change_type         STRUCTURAL | PARAMETER_ONLY
+├── conversion_status_at_change_time
+├── severity            INFO | WARNING | HIGH | CRITICAL
+├── detected_at
+└── acknowledged        bool
+
+Programme                                     [v1.4]
+├── name                Unique programme name
+├── job_ids[]           FKs → AnalysisJob
+└── created_at
+
+PatternLibraryEntry                           [v1.5]
+├── entry_id            UUID
+├── spine_signature     Canonical spine string (e.g., "SQ → EXP → TARGET")
+├── variation_profile   Fingerprint of variation characteristics (JSON)
+├── pattern_name        Human name from approving tech lead
+├── source_project      Project name where confirmed
+├── source_job_id       FK → AnalysisJob
+├── confirmed_at
+├── confirmed_by
+└── match_count         Incremented each time a new project matches this entry
+
+ReconciliationResult                          [v1.1 optional ingest]
+├── job_id              FK → AnalysisJob
+├── mapping_name
+├── result              PASS | FAIL | PARTIAL
+├── notes
+└── received_at
 ```
 
 ---
@@ -744,9 +834,330 @@ Security is infrastructure, not a feature layer. See SECURITY.md for full detail
 
 ---
 
-## 20. Version Roadmap
+## 20. Planned Capabilities — v1.1 through v1.3
 
-### v0.1.0 — Foundation (current)
+The following three capabilities extend the tool beyond structural analysis into the
+active migration lifecycle. They do not require conversion to have happened — they
+are *about* tracking and protecting the analysis artefacts as conversion proceeds.
+
+---
+
+### 20.1 Data Equivalence / Test Strategy Scaffolding (v1.1)
+
+**The gap:** The tool knows what each mapping reads and writes — source tables,
+target tables, key columns, expression logic, join conditions. But it produces no
+guidance on how to *prove* the converted code is equivalent to the original
+Informatica mapping. Data reconciliation is one of the hardest parts of any ETL
+migration and currently falls entirely to the delivery team.
+
+**What this capability adds:**
+
+For each mapping (and each pattern group), generate a **reconciliation test
+manifest** — a structured description of what needs to be validated:
+
+```json
+{
+  "mapping_name": "m_load_customer",
+  "reconciliation": {
+    "source_tables": ["OLTP.CUSTOMER"],
+    "target_table": "DW.DIM_CUSTOMER",
+    "join_key": ["CUSTOMER_ID"],
+    "column_checks": ["CUSTOMER_NAME", "EMAIL", "STATUS", "LOAD_DATE"],
+    "row_count_check": true,
+    "null_checks": ["CUSTOMER_ID", "EMAIL"],
+    "suggested_sql": {
+      "source_count": "SELECT COUNT(*) FROM OLTP.CUSTOMER WHERE ...",
+      "target_count": "SELECT COUNT(*) FROM DW.DIM_CUSTOMER WHERE ...",
+      "mismatch_check": "SELECT a.CUSTOMER_ID FROM ... EXCEPT SELECT b.CUSTOMER_ID FROM ..."
+    },
+    "notes": "Expression port CUST_FULL_NAME is a simple concat — validate output matches IIF(ISNULL(FIRST_NAME),'',FIRST_NAME)||' '||LAST_NAME"
+  }
+}
+```
+
+For pattern groups, the manifest covers the group template (one set of checks, parameterised):
+
+```json
+{
+  "group_id": "trunc_load_01",
+  "group_name": "Truncate & Load",
+  "reconciliation_template": {
+    "description": "Row count source vs target. Column sample on key fields. NULL check on business keys.",
+    "parameterised_by": ["source_table", "target_table", "join_key"],
+    "members": [
+      { "mapping_name": "m_load_customer", "source_table": "OLTP.CUSTOMER", "target_table": "DW.DIM_CUSTOMER", "join_key": "CUSTOMER_ID" },
+      { "mapping_name": "m_load_account",  "source_table": "OLTP.ACCOUNT",  "target_table": "DW.DIM_ACCOUNT",  "join_key": "ACCOUNT_ID" }
+    ]
+  }
+}
+```
+
+**Outputs:**
+- `GET /api/projects/{id}/reconciliation.json` — full test manifest
+- `GET /api/projects/{id}/reconciliation.xlsx` — one row per mapping with source/target/key/column checks
+- Reconciliation section in the PDF report (tech lead detail pages)
+- AI-assisted: for mappings with SQL overrides or complex expressions, Claude
+  annotates the suggested checks with caveats ("this SQL override joins 3 tables —
+  row count alone is not sufficient; validate intermediate join cardinality")
+
+**Project config addition:**
+```yaml
+analysis:
+  generate_reconciliation_manifest: true    # default: true
+  reconciliation_key_hint: ".*_ID$"         # regex hint for identifying key columns
+```
+
+**Why this matters:** The delivery team can take the reconciliation manifest directly
+into their test harness. The analysis tool has already done the work of figuring out
+source/target pairs, key columns, and expression complexity — the test plan writes
+itself from that data.
+
+**Boundary — reconciliation feedback loop:**
+This tool generates the test plan. Running the tests and reporting results is the
+conversion project's responsibility. The boundary is clean and explicit:
+- **This tool outputs:** `reconciliation.json` manifest (what to check and how)
+- **Conversion tool inputs:** that manifest into its test runner
+- **Optional integration:** the conversion tool may POST results back via webhook
+  if the teams want closed-loop visibility. The expected POST schema:
+  ```json
+  { "job_id": "abc123", "mapping_name": "m_load_customer",
+    "result": "PASS | FAIL | PARTIAL", "notes": "row count matched, 2 columns mismatched" }
+  ```
+  This tool will store and surface those results if posted, but does not require them.
+  Implementation of the test runner itself is out of scope.
+
+---
+
+### 20.2 Conversion Progress Tracking (v1.2)
+
+**The gap:** Once the strategy is approved and conversion begins (in the separate
+conversion project), the approved strategy JSON becomes a static document. There is
+no way to track which mappings have been converted, which are in progress, which are
+blocked, and what percentage of the project is complete. Leadership has no live view
+of progress.
+
+**What this capability adds:**
+
+A **conversion tracker** layer on top of the approved strategy. Each mapping in the
+approved strategy gains a lifecycle status:
+
+| Status | Meaning |
+|---|---|
+| `NOT_STARTED` | Approved; conversion not yet begun |
+| `IN_PROGRESS` | Assigned to a developer; conversion underway |
+| `CONVERTED` | Code produced; awaiting validation |
+| `VALIDATED` | Reconciliation checks passed |
+| `BLOCKED` | Blocked — dependency, data quality, or scope question |
+| `DEFERRED` | Explicitly deferred to a later phase |
+
+**Tracking is updated via API** (push from the conversion project or manual update via UI):
+
+```
+PATCH /api/projects/{id}/tracking/{mapping_name}
+{ "status": "CONVERTED", "assignee": "jane.smith", "notes": "PR #142" }
+```
+
+**Dashboard additions:**
+
+- Progress bar: N of M mappings converted (by status tier)
+- Pattern group progress: "Truncate & Load — 11/14 converted, 3 in progress"
+- Execution stage readiness: "Stage 2 (dimensions) — 100% validated. Stage 3 (facts) — 40% converted."
+- Blocked mapping list with notes
+- Velocity trend: mappings validated per week
+
+**New UI view: Progress Tracker**
+- Table of all mappings with status, assignee, last updated, notes
+- Filter by status, group, stage, assignee
+- Bulk status update
+- Export to CSV for project management tools
+
+**Webhook events added:**
+- `mapping_status_changed` — fires when any mapping status changes
+- `stage_complete` — fires when all mappings in an execution stage reach VALIDATED
+- `project_complete` — fires when all mappings reach VALIDATED
+
+**Why this matters:** The strategy document is only useful if someone can tell
+whether it is being executed against. Progress tracking closes the loop between the
+approved strategy and the actual delivery — without requiring the conversion project
+to build its own tracking.
+
+---
+
+### 20.3 Source Change Detection During Migration (v1.3)
+
+**The gap:** Informatica teams continue making production changes to mappings while
+conversion is underway. The tool's diff capability detects changes between analysis
+runs — but it does not cross-reference those changes against the conversion tracking
+state. A mapping that has been approved, assigned, and partially converted could
+silently change in the source Informatica project, invalidating the strategy and
+the work in progress.
+
+**What this capability adds:**
+
+**Automatic impact alerting** when a re-analysis detects changes to mappings that
+have an active conversion state.
+
+The alert matrix:
+
+| Mapping state | Source change detected | Alert severity | Action required |
+|---|---|---|---|
+| `NOT_STARTED` | Any change | INFO | Noted in diff report; no action needed |
+| `IN_PROGRESS` | Structural change (spine or expression) | WARNING | Developer notified; review against new analysis |
+| `IN_PROGRESS` | Parameter change only (table/column names) | INFO | Noted; likely affects config, not template |
+| `CONVERTED` | Any structural change | HIGH | Converted code may be incorrect; re-review required |
+| `VALIDATED` | Any structural change | CRITICAL | Validated output may no longer match; re-validate |
+| `CONFIRMED override` | Underlying XML changed | WARNING | Human override cleared; re-confirm required |
+
+**Alert delivery:**
+- In-app notification panel (new UI element in dashboard header)
+- Webhook event: `source_change_impact` with affected mapping list and severity
+- Email digest (if `ALERT_EMAIL` env var set): daily summary of change impacts
+
+**New endpoint:**
+```
+GET /api/projects/{id}/change-impacts
+```
+Returns list of mappings where source changed after conversion tracking status was set,
+grouped by severity.
+
+**Re-analysis trigger:**
+When the watcher detects a changed `*.project.yaml` or when a CI/CD trigger fires,
+the tool automatically cross-references the diff report against conversion tracking
+states and generates impact alerts before any human reviews the new analysis.
+
+**Project config addition:**
+```yaml
+analysis:
+  alert_on_source_change: true   # default: true when tracking is active
+  structural_change_only: false  # if true, suppress alerts for parameter-only changes
+```
+
+**Why this matters:** A migration that takes 6 months is not running against a frozen
+source. Informatica teams fix bugs, add columns, and change logic during the
+conversion window. Without this, those changes are invisible until a UAT failure
+surfaces them — typically late, expensive, and stressful. This capability makes them
+visible the moment they happen.
+
+---
+
+### 20.4 Multi-Project Portfolio View (v1.4)
+
+**The gap:** Large organisations run multiple Informatica projects in parallel — different
+business units, different migration phases, sometimes different delivery teams. Today
+every project is a completely isolated job. There is no aggregate view: no total
+mapping count across the programme, no cross-project risk comparison, no single
+leadership report that covers the whole migration.
+
+**What this capability adds:**
+
+A **programme** concept that groups multiple analysis jobs under one name. A programme
+is lightweight — just a label and a list of associated job IDs. No new analysis logic.
+All the data is already there.
+
+**New API:**
+```
+POST /api/programmes               { "name": "FirstBank Full Migration", "job_ids": ["abc123", "def456"] }
+GET  /api/programmes/{name}        Aggregate view
+GET  /api/programmes/{name}/report Portfolio PDF/Excel
+```
+
+**Portfolio dashboard — new top-level UI view:**
+
+| Metric | Shown across all projects |
+|---|---|
+| Total mappings | Sum across all projects |
+| Total pattern groups | Sum; cross-project duplicates flagged |
+| Scope reduction | Weighted average across projects |
+| Confidence distribution | HIGH/MEDIUM/LOW/UNCLASSIFIED breakdown |
+| Risk flags | Sorted by severity across all projects |
+| Review status | Approved / Pending / Rejected per project |
+| Conversion progress | % VALIDATED across all projects (requires v1.2) |
+
+**Project config addition:**
+```yaml
+project:
+  name: "FirstBank DWH Migration"
+  programme: "FirstBank Full Migration"   # optional grouping tag
+```
+
+When `programme` is set, the job is automatically associated with that programme on
+creation. The programme aggregate is always derived on-read — no separate sync needed.
+
+**Why this matters:** Migration programmes are multi-project by nature. Leadership needs
+a single view of progress across the whole programme, not a tab-switching exercise across
+individual project dashboards. This capability costs almost nothing to build on top of
+the existing data model and immediately changes how the tool is used at the programme level.
+
+---
+
+### 20.5 Cross-Project Pattern Library (v1.5)
+
+**The gap:** Every new project analysis starts from scratch. If "Truncate & Load"
+(spine: `SQ → EXP → TARGET`) has already been confirmed as a pattern in three previous
+projects and a template has been built for it, the fourth project's analysis produces
+that same pattern group again — with no awareness that it already exists and has already
+been solved.
+
+Over time, repeat clients, industry verticals (banks, insurers, telcos), and in-house
+teams build up significant pattern knowledge that currently lives nowhere — or lives
+only in the heads of the engineers who did the earlier projects.
+
+**What this capability adds:**
+
+A **pattern library** — a shared registry of confirmed pattern signatures. The library
+is passive and automatic: no extra config, no manual curation required.
+
+**How it works:**
+
+When a strategy is approved and pattern groups are confirmed:
+1. Each HIGH-confidence group's spine + variation profile is written to the pattern library
+2. The group's name, source project, and confirmation date are recorded
+
+When a new project runs Phase 2 (pattern grouping):
+1. After spine matching, each group is checked against the library
+2. Matches are surfaced as: *"This group matches **Truncate & Load** (confirmed in 3 previous projects, most recently FirstBank Q1). A template may already exist."*
+3. The match is a suggestion, not a constraint — tech leads can ignore it
+
+**Data model:**
+```
+PatternLibraryEntry
+├── entry_id            UUID
+├── spine_signature     Canonical spine string (e.g., "SQ → EXP → TARGET")
+├── variation_profile   Fingerprint of variation characteristics
+├── pattern_name        Human name (from the approving tech lead)
+├── source_project      Project name where confirmed
+├── source_job_id       FK → AnalysisJob
+├── confirmed_at
+├── confirmed_by
+└── match_count         How many subsequent projects have matched this entry
+```
+
+**New endpoints:**
+```
+GET  /api/library                     Browse all library entries
+GET  /api/library/{entry_id}          Pattern detail + projects that matched
+POST /api/library/{entry_id}/suppress  Exclude entry from future matching (per-project)
+```
+
+**Matching is fuzzy, not exact.** Two spines match if they share the same core sequence
+with a configurable tolerance for minor additions (Tier 2 variation). The matching
+threshold uses the same `fingerprint_strictness` setting from the project config.
+
+**Privacy / isolation:** The library is local to the server instance. There is no
+cloud sync, no sharing of client data externally. In a multi-client consultancy scenario,
+the operator controls whether the library is shared across clients or isolated per
+deployment.
+
+**Why this matters:** Pattern knowledge compounds. The 10th banking migration project
+doesn't need to rediscover that banks have the same 6 core patterns — the library already
+knows. Analysis gets faster to review, templates get reused sooner, and institutional
+knowledge is captured in the tool rather than lost between projects.
+
+---
+
+## 21. Version Roadmap
+
+### v0.1.0 — Foundation ✓
 
 - Project config parser and validation
 - Source resolution (folder type only)
@@ -759,7 +1170,7 @@ Security is infrastructure, not a feature layer. See SECURITY.md for full detail
 - React UI: dashboard view, pattern groups view, dependency graph view
 - Structured logging
 
-### v0.2.0 — Strategy Documents + Review Gate
+### v0.2.0 — Strategy Documents + Review Gate ✓
 
 - PDF report generation (leadership summary + tech lead detail)
 - Excel workbook generation (5 sheets)
@@ -768,34 +1179,108 @@ Security is infrastructure, not a feature layer. See SECURITY.md for full detail
 - Override controls (confirm, move, individualize)
 - SQLite persistence for jobs and audit trail
 
-### v0.3.0 — AI Enhancement
+### v0.3.0 — AI Enhancement ✓
 
 - AI-assisted expression classification
 - AI-assisted custom SQL interpretation
 - Confidence scoring refinement
 - Dependency DAG visualization in UI (interactive)
+- PDF download button; SSE progress bar in UI
 
-### v0.4.0 — Watcher + Incremental
+### v0.4.0 — Watcher + Incremental ✓
 
 - Watcher mode for `*.project.yaml` files
 - Incremental analysis (parse caching, diff reporting)
 - Override preservation across re-analysis
-- Webhook notifications
+- Webhook notifications (HMAC-signed)
 
-### v0.5.0 — Extended Source Types + CI/CD
+### v0.5.0 — Extended Source Types + CI/CD ✓
 
-- Git repo source type
-- ZIP upload source type
+- Git repo source type (shallow clone via GitPython)
+- ZIP upload source type with path traversal protection
 - S3 source type
-- CI/CD API (trigger analysis, retrieve strategy as artifact)
+- CI/CD API trigger endpoint with API key auth
+- Artifacts listing endpoint
 
-### v1.0.0 — Production Ready
+### v1.0.0 — Production Ready ✓
 
-- Full test suite (unit + integration + API contract tests)
+- Full test suite (57 tests: unit + API + integration)
 - GitHub Actions CI pipeline
-- Security audit and hardening
-- Performance optimization for large projects (500+ mappings)
-- Audit trail and compliance reporting
+- Security headers middleware + rate limiting (slowapi)
+- Input validation hardening
+- Parallel parsing (ThreadPoolExecutor)
+- Paginated job list
+- CAPABILITIES.md
+
+---
+
+### v1.1.0 — Reconciliation Test Scaffolding + Schema Contract
+
+*See §20.1 for full specification.*
+
+- Reconciliation manifest generator (per mapping + per pattern group)
+- Source/target/key column extraction from parse results
+- AI-assisted annotation for complex expressions and SQL overrides
+- `GET /api/projects/{id}/reconciliation.json`
+- `GET /api/projects/{id}/reconciliation.xlsx`
+- Reconciliation section in PDF report
+- `analysis.generate_reconciliation_manifest` config flag
+- `analysis.reconciliation_key_hint` regex config
+- Optional reconciliation result ingest endpoint (POST from conversion tool)
+- **Strategy JSON schema contract:**
+  - JSON Schema spec published at `GET /api/schema/strategy/{version}`
+  - `strategy_version` field upgraded to full semantic version string (`"1.1.0"`)
+  - Backward compatibility guarantee documented: v1.x readers can consume v1.0 output
+  - Schema changelog maintained at `GET /api/schema/strategy/changelog`
+  - Conversion tool declares supported schema version in its config; analysis tool
+    rejects incompatible consumers with a clear error
+
+### v1.2.0 — Conversion Progress Tracking
+
+*See §20.2 for full specification.*
+
+- Conversion lifecycle status per mapping (NOT_STARTED → VALIDATED)
+- `PATCH /api/projects/{id}/tracking/{mapping_name}` endpoint
+- Progress Tracker UI view (table, filter, bulk update)
+- Dashboard progress bar and stage readiness indicators
+- Webhook events: `mapping_status_changed`, `stage_complete`, `project_complete`
+- CSV export for project management tool integration
+
+### v1.3.0 — Source Change Detection During Migration
+
+*See §20.3 for full specification.*
+
+- Cross-reference diff report against conversion tracking state
+- Alert severity matrix (INFO / WARNING / HIGH / CRITICAL)
+- In-app notification panel
+- `GET /api/projects/{id}/change-impacts` endpoint
+- Webhook event: `source_change_impact`
+- Email digest support (`ALERT_EMAIL` env var)
+- `analysis.alert_on_source_change` config flag
+- Automatic impact assessment on every re-analysis or watcher trigger
+
+### v1.4.0 — Multi-Project Portfolio View
+
+*See §20.4 for full specification.*
+
+- Programme concept: group multiple jobs under one name
+- `programme` field in project config
+- `POST /api/programmes`, `GET /api/programmes/{name}`
+- Portfolio dashboard UI view (aggregate metrics across all projects)
+- Portfolio PDF/Excel report
+- Cross-project risk and confidence distribution
+
+### v1.5.0 — Cross-Project Pattern Library
+
+*See §20.5 for full specification.*
+
+- Pattern library SQLite table; auto-populated on strategy approval
+- Phase 2 match step against library (fuzzy spine + variation profile)
+- Library match surfaced as suggestion in pattern groups view
+- `GET /api/library`, `GET /api/library/{entry_id}`
+- `POST /api/library/{entry_id}/suppress` per-project suppression
+- Match count tracking across projects
+- Local-only; no external sync
 
 ---
 
