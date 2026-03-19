@@ -286,6 +286,7 @@ class PatternGroup(BaseModel):
     members: list[GroupMember] = Field(default_factory=list)
     externalized_params: list[str] = Field(default_factory=list)
     template_hints: str = ""
+    notes: list[dict] = Field(default_factory=list)
 
     @property
     def member_count(self) -> int:
@@ -452,3 +453,28 @@ class AnalysisJob(BaseModel):
     unique_mappings: list[UniqueMapping] = Field(default_factory=list)
     strategy: StrategyJSON | None = None
     review: ReviewRecord | None = None
+    audit_trail: list[dict] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# API Request Models
+# ---------------------------------------------------------------------------
+
+class ReviewRequest(BaseModel):
+    """POST body for /api/projects/{job_id}/review"""
+    decision: ReviewDecision
+    reviewer_name: str
+    reviewer_role: str = ""
+    notes: str = ""
+
+
+class OverrideRequest(BaseModel):
+    """POST body for /api/projects/{job_id}/override"""
+    overrides: list[MappingOverride]
+    reviewer_name: str
+
+
+class GroupNoteRequest(BaseModel):
+    """POST body for /api/projects/{job_id}/groups/{group_id}/notes"""
+    note: str
+    reviewer_name: str

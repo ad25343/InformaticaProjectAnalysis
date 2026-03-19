@@ -159,7 +159,7 @@
     }
 
     // ─── Dashboard View ─────────────────────────────────────
-    function Dashboard({ strategy, graph, groups }) {
+    function Dashboard({ strategy, graph, groups, jobId, jobStatus, onReviewSubmitted }) {
       if (!strategy) return <div className="p-6 text-gray-400">Loading strategy...</div>;
       const s = strategy.summary;
 
@@ -203,6 +203,10 @@
                 <a href={`/api/projects/${strategy.analysis_job_id}/strategy.json`} target="_blank"
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded-md hover:bg-gray-50">
                   <DownloadIcon className="w-3.5 h-3.5" /> Strategy JSON
+                </a>
+                <a href={`/api/projects/${strategy.analysis_job_id}/strategy.xlsx`} target="_blank"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded-md hover:bg-gray-50">
+                  <DownloadIcon className="w-3.5 h-3.5" /> Strategy Excel
                 </a>
               </div>
             </div>
@@ -319,15 +323,44 @@
           </div>
 
           {/* Review gate */}
-          <ReviewGate jobId={strategy.analysis_job_id} />
+          <ReviewGate jobId={jobId || strategy.analysis_job_id} jobStatus={jobStatus} onReviewSubmitted={onReviewSubmitted} />
         </div>
       );
     }
 
-    function ReviewGate({ jobId }) {
-      const [state, setState] = useState("pending");
+    function ReviewGate({ jobId, jobStatus, onReviewSubmitted }) {
+      const [state, setState] = useState(
+        jobStatus === "APPROVED" ? "approved" : jobStatus === "REJECTED" ? "rejected" : "pending"
+      );
+      const [reviewerName, setReviewerName] = useState("");
+      const [notes, setNotes] = useState("");
+      const [showForm, setShowForm] = useState(false);
+      const [formAction, setFormAction] = useState(null);
+      const [submitting, setSubmitting] = useState(false);
+      const [error, setError] = useState(null);
+
+      const handleSubmit = async () => {
+        if (!reviewerName.trim()) return;
+        setSubmitting(true);
+        setError(null);
+        try {
+          await postJSON(`/projects/${jobId}/review`, {
+            decision: formAction,
+            reviewer_name: reviewerName.trim(),
+            notes: notes.trim(),
+          });
+          setState(formAction === "APPROVED" ? "approved" : "rejected");
+          setShowForm(false);
+          if (onReviewSubmitted) onReviewSubmitted();
+        } catch (e) {
+          setError(e.message);
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
       return (
-        <div className="bg-white rounded-lg border-2 border-blue-200 p-6">
+        <div className={`bg-white rounded-lg border-2 p-6 ${state === "approved" ? "border-green-200" : state === "rejected" ? "border-red-200" : "border-blue-200"}`}>
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-semibold text-gray-900">Strategy Review Gate</h3>
@@ -337,11 +370,11 @@
                   : "Strategy rejected. Analysis will re-run with reviewer notes."}
               </p>
             </div>
-            {state === "pending" && (
+            {state === "pending" && !showForm && (
               <div className="flex gap-2">
-                <button onClick={() => setState("rejected")}
+                <button onClick={() => { setFormAction("REJECTED"); setShowForm(true); }}
                   className="px-4 py-2 text-sm font-medium text-red-600 bg-white border border-red-200 rounded-md hover:bg-red-50">Reject</button>
-                <button onClick={() => setState("approved")}
+                <button onClick={() => { setFormAction("APPROVED"); setShowForm(true); }}
                   className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700">Approve Strategy</button>
               </div>
             )}
@@ -351,19 +384,86 @@
               </div>
             )}
             {state === "rejected" && (
-              <button onClick={() => setState("pending")}
-                className="px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-200 rounded-md hover:bg-gray-50">Reset</button>
+              <div className="flex items-center gap-2 text-red-600">
+                <XIcon className="w-5 h-5" /><span className="text-sm font-medium">Rejected</span>
+              </div>
             )}
           </div>
+          {showForm && (
+            <div className="mt-4 border-t border-gray-100 pt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">Reviewer Name *</label>
+                <input type="text" value={reviewerName} onChange={e => setReviewerName(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none"
+                  placeholder="Your name" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">Notes</label>
+                <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2}
+                  className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none"
+                  placeholder="Optional review notes..." />
+              </div>
+              {error && <p className="text-xs text-red-600">{error}</p>}
+              <div className="flex gap-2">
+                <button onClick={() => setShowForm(false)}
+                  className="px-3 py-1.5 text-xs text-gray-600 border border-gray-200 rounded-md hover:bg-gray-50">Cancel</button>
+                <button onClick={handleSubmit} disabled={submitting || !reviewerName.trim()}
+                  className={`px-3 py-1.5 text-xs font-medium text-white rounded-md disabled:opacity-50 ${
+                    formAction === "APPROVED" ? "bg-blue-600 hover:bg-blue-700" : "bg-red-600 hover:bg-red-700"}`}>
+                  {submitting ? "Submitting..." : formAction === "APPROVED" ? "Confirm Approval" : "Confirm Rejection"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
 
     // ─── Pattern Groups View ────────────────────────────────
-    function PatternGroupsView({ groups }) {
+    function PatternGroupsView({ groups, jobId, onGroupsChanged }) {
       const [selectedIdx, setSelectedIdx] = useState(0);
+      const [overrideError, setOverrideError] = useState(null);
+      const [overrideLoading, setOverrideLoading] = useState(false);
+      const [noteText, setNoteText] = useState("");
+      const [noteReviewer, setNoteReviewer] = useState("");
+
       if (!groups || groups.length === 0) return <div className="p-6 text-gray-400">No pattern groups found.</div>;
-      const g = groups[selectedIdx];
+      const g = groups[selectedIdx] || groups[0];
+
+      const doOverride = async (action, mappingName, fromGroup, toGroup) => {
+        const reviewer = prompt("Reviewer name:");
+        if (!reviewer) return;
+        setOverrideLoading(true);
+        setOverrideError(null);
+        try {
+          const updated = await postJSON(`/projects/${jobId}/override`, {
+            overrides: [{ mapping_name: mappingName, action, from_group: fromGroup, to_group: toGroup || null, notes: "" }],
+            reviewer_name: reviewer,
+          });
+          if (onGroupsChanged) onGroupsChanged(updated);
+        } catch (e) {
+          setOverrideError(e.message);
+        } finally {
+          setOverrideLoading(false);
+        }
+      };
+
+      const addNote = async () => {
+        if (!noteText.trim() || !noteReviewer.trim()) return;
+        try {
+          await postJSON(`/projects/${jobId}/groups/${g.group_id}/notes`, {
+            note: noteText.trim(),
+            reviewer_name: noteReviewer.trim(),
+          });
+          setNoteText("");
+          if (onGroupsChanged) {
+            const updated = await fetchJSON(`/projects/${jobId}/groups`);
+            onGroupsChanged(updated);
+          }
+        } catch (e) {
+          setOverrideError(e.message);
+        }
+      };
 
       return (
         <div className="flex h-[calc(100vh-105px)]">
@@ -372,14 +472,14 @@
             <div className="p-3">
               <p className="text-xs text-gray-500 uppercase tracking-wide px-2 mb-2">Pattern Groups ({groups.length})</p>
               {groups.map((gr, i) => (
-                <button key={i} onClick={() => setSelectedIdx(i)}
+                <button key={gr.group_id || i} onClick={() => setSelectedIdx(i)}
                   className={`w-full text-left px-3 py-2.5 rounded-md mb-1 transition-colors ${
                     selectedIdx === i ? "bg-blue-50 border border-blue-200" : "hover:bg-gray-50 border border-transparent"}`}>
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium text-gray-900 truncate">{gr.group_name}</span>
-                    <span className={`text-xs px-1.5 py-0.5 rounded ${confStyles[gr.overall_confidence || "MEDIUM"]}`}>{gr.member_count}</span>
+                    <span className={`text-xs px-1.5 py-0.5 rounded ${confStyles[gr.overall_confidence || "MEDIUM"]}`}>{gr.member_count || (gr.members || []).length}</span>
                   </div>
-                  <div className="text-xs text-gray-400 font-mono truncate mt-1">{gr.spine}</div>
+                  <div className="text-xs text-gray-400 font-mono truncate mt-1">{gr.spine_signature || gr.spine}</div>
                 </button>
               ))}
             </div>
@@ -392,16 +492,20 @@
                 <h2 className="text-lg font-semibold text-gray-900">{g.group_name}</h2>
                 <ConfBadge level={g.overall_confidence || "MEDIUM"} />
               </div>
-              <p className="text-sm text-gray-500">{g.member_count} mappings in this group</p>
+              <p className="text-sm text-gray-500">{(g.members || []).length} mappings in this group</p>
             </div>
+
+            {overrideError && (
+              <div className="bg-red-50 border border-red-200 rounded-md px-3 py-2 mb-4 text-xs text-red-700">{overrideError}</div>
+            )}
 
             {/* Spine */}
             <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
               <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Transformation Spine</p>
-              <SpineViz spine={g.spine} />
+              <SpineViz spine={g.spine_signature || g.spine} />
             </div>
 
-            {/* Members */}
+            {/* Members with override controls */}
             <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
               <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Member Mappings ({(g.members || []).length})</p>
               {(g.members || []).length > 0 ? (
@@ -411,6 +515,8 @@
                       <th className="pb-2 font-medium">Mapping</th>
                       <th className="pb-2 font-medium text-center">Tier</th>
                       <th className="pb-2 font-medium text-center">Confidence</th>
+                      <th className="pb-2 font-medium text-center">Status</th>
+                      <th className="pb-2 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -423,6 +529,39 @@
                           </span>
                         </td>
                         <td className="py-2 text-center"><ConfBadge level={m.confidence} /></td>
+                        <td className="py-2 text-center">
+                          {m.override ? (
+                            <span className="text-xs px-1.5 py-0.5 bg-green-50 text-green-700 rounded border border-green-200">{m.override}</span>
+                          ) : (
+                            <span className="text-xs text-gray-400">pending</span>
+                          )}
+                        </td>
+                        <td className="py-2 text-right">
+                          <div className="flex gap-1 justify-end">
+                            {!m.override && (
+                              <>
+                                <button onClick={() => doOverride("confirm", m.mapping_name, g.group_id)}
+                                  disabled={overrideLoading}
+                                  className="px-2 py-0.5 text-xs text-green-700 bg-green-50 border border-green-200 rounded hover:bg-green-100 disabled:opacity-50"
+                                  title="Confirm this mapping in this group">Confirm</button>
+                                <button onClick={() => doOverride("individualize", m.mapping_name, g.group_id)}
+                                  disabled={overrideLoading}
+                                  className="px-2 py-0.5 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 disabled:opacity-50"
+                                  title="Remove from group, convert individually">Individualize</button>
+                                {groups.length > 1 && (
+                                  <select onChange={e => { if (e.target.value) doOverride("move", m.mapping_name, g.group_id, e.target.value); e.target.value = ""; }}
+                                    className="px-1 py-0.5 text-xs border border-gray-200 rounded bg-white text-gray-600"
+                                    defaultValue="">
+                                    <option value="" disabled>Move to...</option>
+                                    {groups.filter(og => og.group_id !== g.group_id).map(og => (
+                                      <option key={og.group_id} value={og.group_id}>{og.group_name}</option>
+                                    ))}
+                                  </select>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -446,11 +585,36 @@
             )}
 
             {/* Evidence */}
-            <div className="bg-white rounded-lg border border-gray-200 p-4">
+            <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
               <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Evidence — Why These Were Grouped</p>
               <div className="text-sm text-gray-600 space-y-2">
-                <p>All {g.member_count} mappings share spine: <span className="font-mono text-xs bg-gray-50 px-1.5 py-0.5 rounded">{g.spine}</span></p>
-                <p className="text-xs text-gray-400 mt-2">Recommendation: 1 parameterized template + 1 config with {g.member_count} entries.</p>
+                <p>All {(g.members || []).length} mappings share spine: <span className="font-mono text-xs bg-gray-50 px-1.5 py-0.5 rounded">{g.spine_signature || g.spine}</span></p>
+                <p className="text-xs text-gray-400 mt-2">Recommendation: 1 parameterized template + 1 config with {(g.members || []).length} entries.</p>
+              </div>
+            </div>
+
+            {/* Group notes */}
+            <div className="bg-white rounded-lg border border-gray-200 p-4">
+              <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Reviewer Notes</p>
+              {(g.notes || []).length > 0 && (
+                <div className="space-y-2 mb-3">
+                  {g.notes.map((n, i) => (
+                    <div key={i} className="bg-gray-50 rounded px-3 py-2 text-xs">
+                      <span className="font-medium text-gray-700">{n.reviewer}</span>
+                      <span className="text-gray-400 ml-2">{n.timestamp ? new Date(n.timestamp).toLocaleString() : ""}</span>
+                      <p className="text-gray-600 mt-1">{n.note}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <input type="text" value={noteReviewer} onChange={e => setNoteReviewer(e.target.value)}
+                  placeholder="Your name" className="w-32 px-2 py-1 text-xs border border-gray-200 rounded" />
+                <input type="text" value={noteText} onChange={e => setNoteText(e.target.value)}
+                  placeholder="Add a note..." className="flex-1 px-2 py-1 text-xs border border-gray-200 rounded"
+                  onKeyDown={e => e.key === "Enter" && addNote()} />
+                <button onClick={addNote} disabled={!noteText.trim() || !noteReviewer.trim()}
+                  className="px-3 py-1 text-xs font-medium text-white bg-blue-600 rounded hover:bg-blue-700 disabled:opacity-50">Add</button>
               </div>
             </div>
           </div>
@@ -601,17 +765,20 @@
       const [strategy, setStrategy] = useState(null);
       const [graph, setGraph] = useState(null);
       const [groups, setGroups] = useState(null);
+      const [jobStatus, setJobStatus] = useState(null);
       const [loading, setLoading] = useState(false);
 
       const loadJob = useCallback(async (id) => {
         setJobId(id);
         setLoading(true);
         try {
-          const [strat, gr, grps] = await Promise.all([
+          const [jobInfo, strat, gr, grps] = await Promise.all([
+            fetchJSON(`/projects/${id}`),
             fetchJSON(`/projects/${id}/strategy.json`),
             fetchJSON(`/projects/${id}/graph`),
             fetchJSON(`/projects/${id}/groups`),
           ]);
+          setJobStatus(jobInfo.status);
           setStrategy(strat);
           setGraph(gr);
           setGroups(grps);
@@ -622,7 +789,11 @@
         }
       }, []);
 
+      const refreshJob = useCallback(() => { if (jobId) loadJob(jobId); }, [jobId, loadJob]);
+
       if (!jobId) return <StartPanel onJobStarted={loadJob} />;
+
+      const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph" };
 
       return (
         <div className="min-h-screen bg-gray-50">
@@ -634,9 +805,9 @@
                 <p className="text-sm text-gray-500 mt-0.5">Pre-conversion analysis · Informatica → open code</p>
               </div>
               <div className="flex items-center gap-3">
-                <button onClick={() => { setJobId(null); setStrategy(null); setGraph(null); setGroups(null); }}
+                <button onClick={() => { setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); }}
                   className="text-xs text-gray-400 hover:text-gray-600">← Back</button>
-                <span className="text-xs text-gray-400">v0.1.0</span>
+                <span className="text-xs text-gray-400">v0.2.0</span>
                 <div className="w-2 h-2 rounded-full bg-green-400" title="Connected" />
               </div>
             </div>
@@ -644,7 +815,7 @@
               {["dashboard", "groups", "graph"].map(t => (
                 <button key={t} onClick={() => setTab(t)}
                   className={`pb-3 text-sm ${tab === t ? "font-medium text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700"}`}>
-                  {t === "dashboard" ? "Dashboard" : t === "groups" ? "Pattern Groups" : "Dependency Graph"}
+                  {tabNames[t]}
                 </button>
               ))}
             </div>
@@ -656,8 +827,8 @@
             </div>
           ) : (
             <>
-              {tab === "dashboard" && <Dashboard strategy={strategy} graph={graph} groups={groups} />}
-              {tab === "groups" && <PatternGroupsView groups={groups} />}
+              {tab === "dashboard" && <Dashboard strategy={strategy} graph={graph} groups={groups} jobId={jobId} jobStatus={jobStatus} onReviewSubmitted={refreshJob} />}
+              {tab === "groups" && <PatternGroupsView groups={groups} jobId={jobId} onGroupsChanged={setGroups} />}
               {tab === "graph" && <DependencyGraphView strategy={strategy} graph={graph} />}
             </>
           )}

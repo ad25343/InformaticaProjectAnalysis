@@ -11,12 +11,18 @@ import os
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.backend.agents.config_parser import ConfigParseError, parse_project_config
+from app.backend.db import database as db
+from app.backend.models.schemas import (
+    GroupNoteRequest,
+    OverrideRequest,
+    ReviewRequest,
+)
 from app.backend.orchestrator import AnalysisOrchestrator
 
 # ---------------------------------------------------------------------------
@@ -44,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="InformaticaProjectAnalysis",
-    version="0.1.0",
+    version="0.2.0",
     description="Informatica PowerCenter project analysis and pattern grouping tool",
 )
 
@@ -77,12 +83,22 @@ class JobSummary(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Startup
+# ---------------------------------------------------------------------------
+
+@app.on_event("startup")
+def on_startup():
+    db.init_db()
+    logger.info("Database initialized")
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "version": "0.1.0"}
+    return {"status": "ok", "version": "0.2.0"}
 
 
 @app.post("/api/projects/folder")
@@ -100,14 +116,27 @@ def start_analysis_from_folder(request: FolderRequest):
         logger.error("Analysis failed: %s", e)
         # Job status already set to FAILED by orchestrator
 
+    # Re-fetch from DB to get final state
+    job = orchestrator.get_job(job.job_id)
     return _job_summary(job)
 
 
 @app.get("/api/projects")
 def list_projects():
     """List all analysis jobs."""
-    jobs = orchestrator.list_jobs()
-    return [_job_summary(j) for j in jobs]
+    rows = orchestrator.list_jobs()
+    return [
+        JobSummary(
+            job_id=r["job_id"],
+            project_name=r["project_name"],
+            status=r["status"],
+            current_phase=r["current_phase"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+            error=r.get("error"),
+        ).model_dump()
+        for r in rows
+    ]
 
 
 @app.get("/api/projects/{job_id}")
@@ -133,6 +162,30 @@ def get_strategy_json(job_id: str):
         )
 
     return JSONResponse(content=job.strategy.model_dump())
+
+
+@app.get("/api/projects/{job_id}/strategy.xlsx")
+def get_strategy_excel(job_id: str):
+    """Download strategy as Excel workbook."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    if job.strategy is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Strategy not yet generated. Job status: {job.status}",
+        )
+
+    from app.backend.agents.excel_generator import generate_strategy_workbook
+
+    buf = generate_strategy_workbook(job)
+    filename = f"{job.project_name}_strategy.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/projects/{job_id}/groups")
@@ -179,9 +232,70 @@ def get_dependency_graph(job_id: str):
     }
 
 
+# ---------------------------------------------------------------------------
+# Phase 4: Review Gate
+# ---------------------------------------------------------------------------
+
+@app.post("/api/projects/{job_id}/review")
+def submit_review(job_id: str, request: ReviewRequest):
+    """Submit APPROVE or REJECT decision."""
+    try:
+        job = orchestrator.submit_review(
+            job_id=job_id,
+            decision=request.decision,
+            reviewer_name=request.reviewer_name,
+            reviewer_role=request.reviewer_role,
+            notes=request.notes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return _job_summary(job)
+
+
+@app.post("/api/projects/{job_id}/override")
+def submit_overrides(job_id: str, request: OverrideRequest):
+    """Apply mapping overrides (confirm/move/individualize)."""
+    try:
+        job = orchestrator.apply_overrides(
+            job_id=job_id,
+            overrides=request.overrides,
+            reviewer_name=request.reviewer_name,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return [g.model_dump() for g in job.pattern_groups]
+
+
+@app.post("/api/projects/{job_id}/groups/{group_id}/notes")
+def add_group_note(job_id: str, group_id: str, request: GroupNoteRequest):
+    """Add a reviewer note to a pattern group."""
+    try:
+        job = orchestrator.add_group_note(
+            job_id=job_id,
+            group_id=group_id,
+            note=request.note,
+            reviewer_name=request.reviewer_name,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    for g in job.pattern_groups:
+        if g.group_id == group_id:
+            return g.model_dump()
+
+    raise HTTPException(status_code=404, detail=f"Group not found: {group_id}")
+
+
 @app.get("/api/audit")
-def get_audit_trail():
-    """Audit trail — placeholder for v0.2.0."""
+def get_audit_trail(job_id: str | None = Query(default=None)):
+    """Audit trail of review decisions and overrides."""
+    if job_id:
+        job = orchestrator.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        return {"audit_entries": job.audit_trail}
     return {"audit_entries": []}
 
 
@@ -203,7 +317,7 @@ def _job_summary(job) -> dict:
     return JobSummary(
         job_id=job.job_id,
         project_name=job.project_name,
-        status=job.status.value,
+        status=job.status.value if hasattr(job.status, "value") else job.status,
         current_phase=job.current_phase,
         created_at=job.created_at,
         updated_at=job.updated_at,
