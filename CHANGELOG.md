@@ -5,6 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] — 2026-03-19
+
+### Added — Persona-Aware Reporting
+
+- **Executive Summary PDF** ().
+  MANAGER and TECH_LEAD access only (403 for DEVELOPER/ANALYST).
+  One-page leadership PDF with:
+  - **Status signal banner** (ON TRACK / AT RISK / BLOCKED) with one-line rationale based on
+    scope-reduction % and HIGH-complexity mapping share.
+  - Key metrics table: total mappings, pattern groups, unique mappings, scope reduction %, total
+    estimated effort (hours + dev-days), current analysis status.
+  - Complexity heatmap (LOW/MEDIUM/HIGH bar chart coloured green/amber/red).
+  - Target platform breakdown table.
+  - Review status block (reviewer, decision, notes, reviewed-at).
+  Renders cleanly even when strategy is not yet generated (shows NO DATA signal).
+
+- **Developer Assignment Sheet** ().
+  TECH_LEAD and DEVELOPER access only (403 for MANAGER/ANALYST).
+  Openpyxl Excel workbook with role-differentiated content:
+  - **TECH_LEAD view**: 4 tabs — All Assignments, Assigned, Unassigned, Summary (counts per developer).
+  - **DEVELOPER view**: 1 tab — My Assignments (filtered to rows where ).
+  Each row: mapping name, group, complexity band (colour-coded), estimated hours, target platform,
+  assignee, assigned-at, confidence, override, risk flags.
+  Unassigned cells styled in grey italic. Complexity column colour-coded (green/yellow/red).
+
+- **Portfolio PDF** ().
+  ANALYST and TECH_LEAD access only (403 for MANAGER/DEVELOPER).
+  Programme-wide view across all analysis jobs:
+  - **Portfolio status signal** (ON TRACK / IN PROGRESS / BLOCKED / NO PROJECTS).
+  - Aggregate metrics: total projects, projects with strategy, combined mapping count, average scope
+    reduction, combined estimated hours.
+  - Per-project status register table: name, status (coloured), total mappings, scope reduction,
+    effort, reviewer, last updated date.
+
+- **Generic report router** ().
+  Validates report type, enforces role check at the router layer (403 with helpful message),
+  then delegates to the concrete typed endpoint. Recognised types: , ,
+  ,  (alias for existing ).
+  Unknown types return 400 with list of valid types.
+
+- **47 new tests** (22 unit + 25 API) covering:
+  - : PDF magic bytes, no-strategy render, signal logic (ON TRACK / AT RISK /
+    BLOCKED / NO DATA), role access (TECH_LEAD ✓, MANAGER ✓, DEVELOPER ✗, ANALYST ✗), 404 on
+    missing job.
+  - : XLSX magic bytes, TECH_LEAD 4-tab workbook, DEVELOPER 1-tab workbook,
+    DEVELOPER filtered rows verify only own mappings visible, role guards, empty job.
+  - : PDF magic bytes, empty list renders, aggregate signal logic, multi-project
+    render, role guards.
+  - : unknown type → 400, delegation to typed endpoints, wrong-role via router
+    → 403, techlead alias missing job_id → 400.
+
+- **App version bumped to 1.7.0**.
+
 ## [1.6.1] — 2026-03-19
 
 ### Fixed (PO-required rework before v1.7)

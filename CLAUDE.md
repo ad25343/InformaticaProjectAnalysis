@@ -125,7 +125,7 @@ tests/
 
 ---
 
-## What's built (v1.6.1)
+## What's built (v1.7.0)
 
 ### Core pipeline (v1.0.0)
 - [x] Project config YAML parsing and validation (`project.programme` grouping key added in v1.5)
@@ -200,6 +200,13 @@ tests/
 - [x] `GET /api/programmes/{name}` — aggregate: per-project summary + programme totals (mappings, hours, complexity, platform, SCD2)
 - [x] Portfolio UI tab: programme card selector, totals KPIs, complexity/platform legends, per-project comparison table
 
+### v1.7 — Persona-Aware Reporting (v1.7.0)
+- [x] **Executive Summary PDF** (`GET /api/reports/executive`): MANAGER + TECH_LEAD. Status signal (ON TRACK / AT RISK / BLOCKED), key metrics, complexity heatmap, platform breakdown, review status.
+- [x] **Developer Assignment Sheet** (`GET /api/reports/developer`): TECH_LEAD sees all (4 tabs); DEVELOPER sees own rows only (1 tab, filtered by username). Openpyxl xlsx with complexity colour coding.
+- [x] **Portfolio PDF** (`GET /api/reports/portfolio`): ANALYST + TECH_LEAD. Programme-wide status signal, aggregate metrics, per-project status register.
+- [x] **Generic report router** (`GET /api/reports/{report_type}`): role-enforced delegation to typed endpoints. Valid types: executive, developer, portfolio, techlead. Unknown type returns 400.
+- [x] **47 new tests** (22 unit in `test_report_generators.py` + 25 API in `test_report_endpoints.py`). Full role-gate coverage for all four report types.
+
 ### v1.6 — Persona-Based Authentication (v1.6.0 + v1.6.1 rework)
 - [x] Four roles: TECH_LEAD, MANAGER, DEVELOPER, ANALYST (UserRole enum)
 - [x] JWT authentication (HS256, 8-hour expiry) — `python-jose[cryptography]`
@@ -222,14 +229,14 @@ tests/
 
 ## What's NOT built — roadmap only, do not assume these exist
 
-- [ ] **v1.7 — Persona-Aware Reporting** — Executive Summary PDF (MANAGER view), Developer Assignment Sheet, Portfolio Dashboard (ANALYST view), `/api/reports/{type}` (PRD written at §20.7)
+- [ ] **v1.8 — Pattern Library** — reusable template publishing, cross-project pattern sharing
 - [ ] **Cross-Project Pattern Library** — passive registry from approved HIGH-confidence groups; Phase 2 fuzzy matching; `GET /api/library`
 
 ---
 
 ## Current build priorities (next sessions)
 
-1. **v1.7 Persona-Aware Reporting** — role-targeted downloads (PRD complete, build not started)
+1. **v1.8 Pattern Library** — reusable template publishing (next up)
 2. **Cross-Project Pattern Library** — institutional memory across projects
 
 ---
