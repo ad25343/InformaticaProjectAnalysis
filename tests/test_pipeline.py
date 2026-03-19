@@ -3,7 +3,6 @@ Integration test — runs the full analysis pipeline against the
 FirstBank 50-mapping sample project.
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -54,7 +53,7 @@ def main():
     # Project graph
     if job.project_graph:
         eg = job.project_graph
-        print(f"Project graph:")
+        print("Project graph:")
         print(f"  Sources: {len(eg.all_sources)}")
         print(f"  Targets: {len(eg.all_targets)}")
         print(f"  Dependency edges: {len(eg.dependency_edges)}")
