@@ -125,9 +125,10 @@ tests/
 
 ---
 
-## What's built (v1.0.0)
+## What's built (v1.6.0)
 
-- [x] Project config YAML parsing and validation
+### Core pipeline (v1.0.0)
+- [x] Project config YAML parsing and validation (`project.programme` grouping key added in v1.5)
 - [x] Bulk XML parsing — sources, targets, transformations, connectors, parameters
 - [x] Spine extraction — canonical transformation sequence per mapping
 - [x] Pattern grouping — Tier 1/2/3 with confidence scoring (HIGH/MEDIUM/LOW/UNCLASSIFIED)
@@ -135,12 +136,12 @@ tests/
 - [x] SQLite persistence — jobs survive restart, WAL mode, zlib-compressed state
 - [x] Parse cache — SHA-256 keyed, incremental re-analysis skips unchanged XMLs
 - [x] Diff report — added/removed/changed mappings vs previous job
-- [x] Override preservation — CONFIRM/INDIVIDUALIZE decisions survive re-analysis
+- [x] Override preservation — CONFIRM/INDIVIDUALIZE/**MOVE** decisions survive re-analysis (v1.1.1 fix)
 - [x] Phase 4 human review gate — approve/reject, confirm/move/individualize, group notes
 - [x] Audit trail — every review action stamped with reviewer + timestamp
-- [x] Strategy JSON output (schema-versioned)
-- [x] Excel workbook — 5 sheets via openpyxl
-- [x] PDF report — 2 sections via reportlab
+- [x] Strategy JSON output (schema-versioned; includes complexity + effort in v1.2)
+- [x] Excel workbook — openpyxl
+- [x] PDF report — 3 sections: Executive Summary, Tech Lead Detail (with complexity/platform table), Reconciliation (v1.4)
 - [x] SSE progress streaming — EventSource replaces polling
 - [x] Interactive vis-network dependency graph — hierarchical UD, diamond shared assets
 - [x] AI expression classifier — batched ≤50, 6 categories
@@ -154,27 +155,79 @@ tests/
 - [x] Rate limiting (slowapi 10/min) + security headers + input validation
 - [x] Parallel parsing (ThreadPoolExecutor ≥8 files)
 - [x] Paginated job list
-- [x] Full test suite — 57 tests, GitHub Actions CI, ruff clean
+- [x] Full test suite — 176 tests, GitHub Actions CI, ruff clean
+
+### v1.1 — Reconciliation Test Manifest
+- [x] Deterministic per-mapping test plan (join keys, column checks, null checks, row-count, suggested SQL)
+- [x] AI annotation pass for mappings with SQL overrides / complex expressions
+- [x] Group reconciliation templates (parameterised_by: source_table, target_table, join_key)
+- [x] Reconciliation Excel (3 sheets: Mapping Checks, Group Templates, Suggested SQL)
+- [x] `GET /api/projects/{id}/reconciliation.json`, `GET /api/projects/{id}/reconciliation.xlsx`
+- [x] `POST /api/projects/{id}/reconciliation/results` — Converter POST-back PASS/FAIL/PARTIAL
+
+### v1.1.1 — Bug fix
+- [x] MOVE override preservation bug fixed — MOVE decisions now stored in `preserved_overrides` and re-applied across re-analyses (target-group existence checked)
+
+### v1.2 — Complexity Classifier + Platform Recommendation
+- [x] Deterministic per-mapping complexity band (LOW / MEDIUM / HIGH) — no AI required
+- [x] Target platform recommendation (dbt / pyspark / python) per mapping
+- [x] Configurable effort hours per band (`effort_hours_per_band` in AnalysisSettings)
+- [x] `complexity_breakdown`, `platform_breakdown`, `total_estimated_hours` in StrategySummary
+- [x] PDF Section 1: effort KPIs, complexity distribution, platform mix
+- [x] PDF Section 2: Mapping Complexity & Target Platform table (HIGH rows amber)
+- [x] PDF Section 3 (new): Reconciliation Test Manifest — per-mapping check table, AI-annotated rows green
+
+### v1.3 — Workflow XML Parser
+- [x] Parses Informatica PowerCenter workflow exports — WORKFLOW/TASK(Session) elements
+- [x] session→mapping linkage, commit config, pre/post session SQL
+- [x] `resolve_workflow_source()` uses `scope.workflows.include` globs
+- [x] Phase 1 workflow parsing (non-fatal enrichment), stored in `workflow_parse_results`
+- [x] `GET /api/projects/{id}/workflows` — workflow count, mapping→workflow index, parse errors
+- [x] Artifacts endpoint includes `workflows.json` when present
+
+### v1.4 — SCD2-Aware Reconciliation
+- [x] Auto-detects SCD2 pattern (Update Strategy transformation)
+- [x] Generates SCD2-specific validation checks: current-flag isolation, effective-date range, row-ratio advisory
+- [x] Detects column name variants: IS_CURRENT, CURRENT_FLAG, EFF_START_DATE, VALID_FROM, etc.
+- [x] Warning checks emitted when expected SCD2 columns are absent
+- [x] `row_count_check` suppressed for SCD2 (target retains history rows)
+- [x] Reconciliation XLSX: Pattern column, amber SCD2 rows, Sheet 4 "SCD2 Checks"
+- [x] `reconciliation_pattern` + `scd2_checks` fields on MappingReconciliation
+
+### v1.5 — Programme / Portfolio View
+- [x] `project.programme` grouping key in project YAML / ProjectConfig
+- [x] `GET /api/programmes` — list all programme names with project counts
+- [x] `GET /api/programmes/{name}` — aggregate: per-project summary + programme totals (mappings, hours, complexity, platform, SCD2)
+- [x] Portfolio UI tab: programme card selector, totals KPIs, complexity/platform legends, per-project comparison table
+
+### v1.6 — Persona-Based Authentication
+- [x] Four roles: TECH_LEAD, MANAGER, DEVELOPER, ANALYST (UserRole enum)
+- [x] JWT authentication (HS256, 8-hour expiry) — `python-jose[cryptography]`
+- [x] bcrypt password hashing (12 rounds) — `passlib[bcrypt]`
+- [x] `POST /api/auth/login`, `GET /api/auth/me`
+- [x] User management endpoints (TECH_LEAD only): GET/POST/PATCH/DELETE `/api/users`
+- [x] `users` SQLite table (user_id, username, password_hash, role, display_name, is_active, created_at, last_login_at)
+- [x] `AUTH_ENABLED` config flag (default False — backward compat; no login required unless set)
+- [x] `app/backend/auth.py` — hash/verify, JWT create/decode, `get_current_user` dependency, `require_role()` factory
+- [x] `app/backend/setup_users.py` — CLI first-run script (`python -m app.backend.setup_users`)
+- [x] Login page UI — full-screen login form with error display, spinner
+- [x] User Management UI — inline role dropdown, deactivate button, TECH_LEAD guard
+- [x] Role badge + signed-in user name in app header and start panel
+- [x] All fetchJSON/postJSON calls wire `Authorization: Bearer` header automatically
 
 ---
 
 ## What's NOT built — roadmap only, do not assume these exist
 
-- [ ] **v1.1 — Reconciliation Test Scaffolding** — per-mapping test manifest JSON/XLSX; AI annotation for complex SQL/expressions; `GET /api/projects/{id}/reconciliation.json`
-- [ ] **v1.2 — Conversion Progress Tracking** — 6-status lifecycle per mapping (NOT_STARTED→VALIDATED); `PATCH /api/projects/{id}/tracking/{mapping}`; Progress Tracker UI view
-- [ ] **v1.3 — Source Change Detection** — cross-reference diff against tracking state; severity matrix; `GET /api/projects/{id}/change-impacts`; webhook `source_change_impact`
-- [ ] **v1.4 — Multi-Project Portfolio View** — `programme` grouping, aggregate dashboard, `GET /api/programmes/{name}`
-- [ ] **v1.5 — Cross-Project Pattern Library** — passive registry from approved HIGH-confidence groups; Phase 2 fuzzy matching; `GET /api/library`
+- [ ] **v1.7 — Persona-Aware Reporting** — Executive Summary PDF (MANAGER view), Developer Assignment Sheet, Portfolio Dashboard (ANALYST view), `/api/reports/{type}` (PRD written at §20.7)
+- [ ] **Cross-Project Pattern Library** — passive registry from approved HIGH-confidence groups; Phase 2 fuzzy matching; `GET /api/library`
 
 ---
 
 ## Current build priorities (next sessions)
 
-1. **v1.1 Reconciliation Test Scaffolding** — highest value for Converter handoff
-2. **v1.2 Conversion Progress Tracking** — closes the loop on "what's been done"
-3. **v1.3 Source Change Detection** — protects in-flight conversions from upstream changes
-4. v1.4 Portfolio View — multi-project visibility
-5. v1.5 Pattern Library — institutional memory across projects
+1. **v1.7 Persona-Aware Reporting** — role-targeted downloads (PRD complete, build not started)
+2. **Cross-Project Pattern Library** — institutional memory across projects
 
 ---
 
@@ -189,6 +242,9 @@ tests/
 - **asyncio.run() in thread workers** — safe because thread pool workers have no existing event loop.
 - **SQLite only** — no Postgres, no Redis. This is a migration analysis tool, not a multi-tenant SaaS.
 - **Reconciliation boundary** — this tool outputs the test manifest; the Converter runs the tests. Optional POST-back schema is defined but implementation is the Converter's responsibility.
+- **AUTH_ENABLED defaults False** — zero-config for single-user deployments. Enable via `.env` for team use. When disabled, `get_current_user` returns a synthetic TECH_LEAD — all existing endpoints continue to work without any headers.
+- **No SSO/LDAP** — dept-tool philosophy. python-jose middleware is designed to be replaceable with an OIDC token validator for enterprise SSO (noted as ENTERPRISE-TODO in PRD §20.6).
+- **Soft-delete only** — users are deactivated, not deleted. Preserves audit trail integrity.
 
 ---
 

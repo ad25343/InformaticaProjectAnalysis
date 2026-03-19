@@ -67,6 +67,64 @@ class TargetPlatform(str, enum.Enum):
     PYTHON = "python"     # Imperative — best for procedural/custom-logic mappings
 
 
+class UserRole(str, enum.Enum):
+    TECH_LEAD = "TECH_LEAD"   # Full access — analyse, review, override, approve, manage users
+    MANAGER   = "MANAGER"     # Read-only; download reports; cannot approve or override
+    DEVELOPER = "DEVELOPER"   # View assigned mappings; PATCH tracking for own mappings
+    ANALYST   = "ANALYST"     # All GET endpoints; pattern library; portfolio view
+
+
+# ---------------------------------------------------------------------------
+# Auth / User Models
+# ---------------------------------------------------------------------------
+
+class User(BaseModel):
+    """Persisted user record (never returned with password_hash)."""
+    user_id: str
+    username: str                   # Unique, case-insensitive (stored lower-case)
+    password_hash: str = ""         # bcrypt; excluded from API responses via alias
+    role: UserRole = UserRole.ANALYST
+    display_name: str = ""
+    is_active: bool = True
+    created_at: str = ""
+    last_login_at: str = ""
+
+
+class UserPublic(BaseModel):
+    """Safe subset of User for API responses — no password_hash."""
+    user_id: str
+    username: str
+    role: UserRole
+    display_name: str
+    is_active: bool
+    created_at: str
+    last_login_at: str
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserPublic
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    password: str
+    role: UserRole = UserRole.ANALYST
+    display_name: str = ""
+
+
+class UpdateUserRequest(BaseModel):
+    role: UserRole | None = None
+    display_name: str | None = None
+    is_active: bool | None = None
+
+
 # ---------------------------------------------------------------------------
 # Mapping Parse Models
 # ---------------------------------------------------------------------------

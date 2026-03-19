@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -21,13 +21,19 @@ from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.backend.agents.config_parser import ConfigParseError
+from app.backend.auth import get_current_user, require_role
 from app.backend.config import settings
 from app.backend.db import database as db
 from app.backend.models.schemas import (
+    CreateUserRequest,
     GroupNoteRequest,
+    LoginRequest,
     OverrideRequest,
     ReconciliationResult,
     ReviewRequest,
+    UpdateUserRequest,
+    UserPublic,
+    UserRole,
 )
 from app.backend.orchestrator import AnalysisOrchestrator
 
@@ -78,7 +84,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="InformaticaProjectAnalysis",
-    version="0.3.0",
+    version="1.6.0",
     description="Informatica PowerCenter project analysis and pattern grouping tool",
     lifespan=lifespan,
 )
@@ -147,7 +153,7 @@ class JobSummary(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Auth dependency
+# Auth dependency (CI/CD API key — pre-existing)
 # ---------------------------------------------------------------------------
 
 def verify_api_key(x_api_key: str = Header(default="")) -> None:
@@ -157,12 +163,110 @@ def verify_api_key(x_api_key: str = Header(default="")) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Auth endpoints (v1.6)
+# ---------------------------------------------------------------------------
+
+@app.post("/api/auth/login", response_model=dict)
+def login(req: LoginRequest):
+    """Authenticate and return a JWT access token."""
+    from app.backend.auth import create_access_token, verify_password  # noqa: PLC0415
+    user = db.get_user_by_username(req.username)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not verify_password(req.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    db.touch_user_login(user.user_id)
+    token = create_access_token(user.user_id, user.username, user.role.value)
+    pub = UserPublic(
+        user_id=user.user_id,
+        username=user.username,
+        role=user.role,
+        display_name=user.display_name,
+        is_active=user.is_active,
+        created_at=user.created_at,
+        last_login_at=user.last_login_at,
+    )
+    return {"access_token": token, "token_type": "bearer", "user": pub.model_dump()}
+
+
+@app.get("/api/auth/me", response_model=UserPublic)
+def me(current_user: UserPublic = Depends(get_current_user)):
+    """Return the currently authenticated user."""
+    return current_user
+
+
+@app.get("/api/users")
+def list_users(current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
+    """List all users. TECH_LEAD only."""
+    users = db.list_users()
+    return [UserPublic(
+        user_id=u.user_id,
+        username=u.username,
+        role=u.role,
+        display_name=u.display_name,
+        is_active=u.is_active,
+        created_at=u.created_at,
+        last_login_at=u.last_login_at,
+    ).model_dump() for u in users]
+
+
+@app.post("/api/users", status_code=201)
+def create_user(req: CreateUserRequest, current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
+    """Create a new user. TECH_LEAD only."""
+    import uuid  # noqa: PLC0415
+    from datetime import datetime, timezone  # noqa: PLC0415
+    from app.backend.auth import hash_password  # noqa: PLC0415
+    import sqlite3  # noqa: PLC0415
+
+    user_id = str(uuid.uuid4())
+    created_at = datetime.now(timezone.utc).isoformat()
+    try:
+        db.create_user(
+            user_id=user_id,
+            username=req.username,
+            password_hash=hash_password(req.password),
+            role=req.role.value,
+            display_name=req.display_name,
+            created_at=created_at,
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail=f"Username '{req.username}' already exists")
+
+    return {"user_id": user_id, "username": req.username.lower(), "role": req.role.value}
+
+
+@app.patch("/api/users/{user_id}")
+def update_user(user_id: str, req: UpdateUserRequest, current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
+    """Update role / display name / active status. TECH_LEAD only."""
+    updated = db.update_user(
+        user_id,
+        role=req.role.value if req.role is not None else None,
+        display_name=req.display_name,
+        is_active=req.is_active,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"ok": True}
+
+
+@app.delete("/api/users/{user_id}")
+def deactivate_user(user_id: str, current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
+    """Deactivate (soft-delete) a user. TECH_LEAD only."""
+    if user_id == current_user.user_id:
+        raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
+    updated = db.update_user(user_id, is_active=False)
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "version": "0.2.0"}
+    return {"status": "ok", "version": "1.6.0", "auth_enabled": settings.auth_enabled}
 
 
 @app.post("/api/projects/folder")

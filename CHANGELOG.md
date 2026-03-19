@@ -5,6 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] — 2026-03-19
+
+### Added
+- **Persona-Based Authentication** — lightweight login system with four roles:
+  `TECH_LEAD` (full access), `MANAGER` (read-only), `DEVELOPER` (own mappings
+  only), `ANALYST` (all GET endpoints + portfolio).
+- **JWT authentication** — `POST /api/auth/login` returns a signed JWT
+  (HS256, 8-hour expiry). Token stored in `localStorage`, sent as `Authorization:
+  Bearer …` header on all API calls. Auto-clears token and reloads on 401.
+- **`/api/auth/me`** — returns the currently authenticated user (public fields
+  only; password hash never exposed).
+- **User management endpoints** (TECH_LEAD only):
+  - `GET /api/users` — list all users
+  - `POST /api/users` — create a user (bcrypt hashed password, 12 rounds)
+  - `PATCH /api/users/{id}` — update role, display name, active status
+  - `DELETE /api/users/{id}` — soft-deactivate (cannot deactivate own account)
+- **`users` SQLite table** — `user_id`, `username` (unique, stored lower-case),
+  `password_hash`, `role`, `display_name`, `is_active`, `created_at`,
+  `last_login_at`. Created by `init_db()` via `CREATE TABLE IF NOT EXISTS`.
+- **`AUTH_ENABLED` config flag** — defaults to `False` (no login required).
+  Set `AUTH_ENABLED=true` in `.env` to enforce login. When disabled, the
+  `get_current_user` dependency returns a synthetic TECH_LEAD for backward compat.
+- **`app/backend/auth.py`** — `hash_password`, `verify_password`, `create_access_token`,
+  `decode_access_token`, `get_current_user` FastAPI dependency, `require_role()` factory.
+- **`app/backend/setup_users.py`** — CLI first-run script. Run with:
+  `python -m app.backend.setup_users`. Creates the first TECH_LEAD interactively.
+  Safe to re-run (offers to add another user if one already exists).
+- **Login page UI** — full-screen login form rendered when auth is enabled and
+  no valid token is in `localStorage`. Shows username + password fields, error
+  display, spinner during submit.
+- **User Management UI tab** — available to TECH_LEAD role from header. Shows
+  user table with inline role dropdown, active/inactive toggle, deactivation button.
+  TECH_LEAD cannot deactivate their own account via the UI.
+- **Role badge in header** — authenticated user's display name + colour-coded
+  role badge visible in app header and start panel.
+- **Sign-out button** — clears JWT from `localStorage` and returns to login page.
+- **`patchJSON` / `deleteJSON` helpers** — new API helpers in frontend alongside
+  existing `fetchJSON` / `postJSON`, all wiring in the `Authorization` header.
+- **32 new tests**: `tests/unit/test_auth.py` (17 tests — bcrypt, JWT,
+  user CRUD, role enum) and `tests/api/test_auth_endpoints.py` (15 tests —
+  login, /me, CRUD with role enforcement, 409/404 edge cases).
+- **New dependencies**: `python-jose[cryptography]>=3.3,<4.0`, `passlib[bcrypt]>=1.7,<2.0`.
+
+### Changed
+- `app.version` bumped to `1.6.0`.
+- `/api/health` response now includes `auth_enabled` field.
+- All `fetchJSON` / `postJSON` calls in frontend include `Authorization: Bearer`
+  header when a token is present.
+- `StartPanel` renders user identity (display name + role badge) and Sign out /
+  Users management shortcut when auth is active.
+- `GET /api/users` and write endpoints require `TECH_LEAD` via `require_role()`.
+
 ## [1.5.0] — 2026-03-19
 
 ### Added

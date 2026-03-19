@@ -44,8 +44,13 @@ class Settings(BaseSettings):
     secret_key: str = "change-this-to-a-random-secret"
     cors_origins: list[str] = Field(default_factory=list)
     https_mode: bool = False
-    api_key: str = ""  # CI/CD API key; empty = auth disabled
+    api_key: str = ""  # CI/CD API key; empty = disabled
     max_upload_size_mb: int = 100
+
+    # --- Auth (v1.6) --------------------------------------------------------
+    auth_enabled: bool = False                      # Set True to enforce JWT login
+    jwt_secret: str = "change-this-jwt-secret"      # Override in production .env
+    jwt_algorithm: str = "HS256"
 
     # --- Notifications ------------------------------------------------------
     webhook_url: str = ""

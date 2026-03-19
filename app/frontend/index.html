@@ -27,17 +27,44 @@
 
     // ─── API helpers ────────────────────────────────────────
     const API = "/api";
+
+    function _authHeaders(includeContentType = true) {
+      const token = localStorage.getItem("ipa_token");
+      const h = {};
+      if (includeContentType) h["Content-Type"] = "application/json";
+      if (token) h["Authorization"] = `Bearer ${token}`;
+      return h;
+    }
+
+    function _handle401() { localStorage.removeItem("ipa_token"); window.location.reload(); }
+
     async function fetchJSON(path) {
-      const r = await fetch(`${API}${path}`);
+      const r = await fetch(`${API}${path}`, { headers: _authHeaders(false) });
+      if (r.status === 401) { _handle401(); return null; }
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
       return r.json();
     }
     async function postJSON(path, body) {
       const r = await fetch(`${API}${path}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: _authHeaders(),
         body: JSON.stringify(body),
       });
+      if (r.status === 401) { _handle401(); return null; }
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+      return r.json();
+    }
+    async function patchJSON(path, body) {
+      const r = await fetch(`${API}${path}`, {
+        method: "PATCH",
+        headers: _authHeaders(),
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+      return r.json();
+    }
+    async function deleteJSON(path) {
+      const r = await fetch(`${API}${path}`, { method: "DELETE", headers: _authHeaders(false) });
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
       return r.json();
     }
@@ -86,7 +113,7 @@
     };
 
     // ─── Start Analysis Panel ───────────────────────────────
-    function StartPanel({ onJobStarted, onJobSelected }) {
+    function StartPanel({ onJobStarted, onJobSelected, currentUser, onLogout, onUserMgmt }) {
       const [configPath, setConfigPath] = useState("");
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState(null);
@@ -108,9 +135,23 @@
       return (
         <div className="min-h-screen bg-gray-50 flex items-center justify-center">
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-8 max-w-lg w-full">
-            <div className="text-center mb-6">
-              <h1 className="text-xl font-semibold text-gray-900">InformaticaProjectAnalysis</h1>
-              <p className="text-sm text-gray-500 mt-1">Pre-conversion analysis for Informatica → open code</p>
+            <div className="flex items-start justify-between mb-6">
+              <div>
+                <h1 className="text-xl font-semibold text-gray-900">InformaticaProjectAnalysis</h1>
+                <p className="text-sm text-gray-500 mt-1">Pre-conversion analysis for Informatica → open code</p>
+              </div>
+              {currentUser && (
+                <div className="text-right text-xs text-gray-500 space-y-1">
+                  <div className="font-medium text-gray-700">{currentUser.display_name || currentUser.username}</div>
+                  <div className="bg-purple-100 text-purple-700 px-2 py-0.5 rounded inline-block">{currentUser.role}</div>
+                  <div className="flex gap-2 justify-end mt-1">
+                    {currentUser.role === "TECH_LEAD" && onUserMgmt && (
+                      <button onClick={onUserMgmt} className="text-blue-500 hover:text-blue-700">Users</button>
+                    )}
+                    {onLogout && <button onClick={onLogout} className="text-red-400 hover:text-red-600">Sign out</button>}
+                  </div>
+                </div>
+              )}
             </div>
 
             <label className="block text-sm font-medium text-gray-700 mb-1">Project Config Path</label>
@@ -997,6 +1038,228 @@
       );
     }
 
+    // ─── Login Page (v1.6) ──────────────────────────────────
+    function LoginPage({ onLogin }) {
+      const [username, setUsername] = React.useState("");
+      const [password, setPassword] = React.useState("");
+      const [error, setError] = React.useState(null);
+      const [loading, setLoading] = React.useState(false);
+
+      async function handleSubmit(e) {
+        e.preventDefault();
+        setError(null);
+        setLoading(true);
+        try {
+          const r = await fetch(`${API}/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password }),
+          });
+          if (!r.ok) {
+            const body = await r.json().catch(() => ({}));
+            throw new Error(body.detail || "Login failed");
+          }
+          const data = await r.json();
+          localStorage.setItem("ipa_token", data.access_token);
+          onLogin(data.user);
+        } catch (err) {
+          setError(err.message);
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      return (
+        <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+          <div className="bg-white rounded-xl shadow-lg p-8 w-full max-w-sm">
+            <h1 className="text-xl font-semibold text-gray-900 mb-1">InformaticaProjectAnalysis</h1>
+            <p className="text-sm text-gray-500 mb-6">Sign in to continue</p>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Username</label>
+                <input autoFocus value={username} onChange={e => setUsername(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="your.name" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Password</label>
+                <input type="password" value={password} onChange={e => setPassword(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="••••••••" />
+              </div>
+              {error && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2">{error}</p>}
+              <button type="submit" disabled={loading || !username || !password}
+                className="w-full bg-blue-600 text-white text-sm font-medium py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
+                {loading ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── User Management (v1.6, TECH_LEAD only) ─────────────
+    function UserManagement({ currentUser }) {
+      const [users, setUsers] = React.useState(null);
+      const [creating, setCreating] = React.useState(false);
+      const [form, setForm] = React.useState({ username: "", password: "", role: "ANALYST", display_name: "" });
+      const [formError, setFormError] = React.useState(null);
+      const [loading, setLoading] = React.useState(false);
+
+      const ROLES = ["TECH_LEAD", "MANAGER", "DEVELOPER", "ANALYST"];
+      const ROLE_COLORS = {
+        TECH_LEAD: "bg-purple-100 text-purple-700",
+        MANAGER: "bg-blue-100 text-blue-700",
+        DEVELOPER: "bg-green-100 text-green-700",
+        ANALYST: "bg-gray-100 text-gray-700",
+      };
+
+      React.useEffect(() => {
+        fetchJSON("/users").then(setUsers).catch(() => setUsers([]));
+      }, []);
+
+      async function handleCreate(e) {
+        e.preventDefault();
+        setFormError(null);
+        setLoading(true);
+        try {
+          await postJSON("/users", form);
+          const updated = await fetchJSON("/users");
+          setUsers(updated);
+          setCreating(false);
+          setForm({ username: "", password: "", role: "ANALYST", display_name: "" });
+        } catch (err) {
+          setFormError(err.message);
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      async function toggleActive(u) {
+        try {
+          if (!u.is_active) {
+            await patchJSON(`/users/${u.user_id}`, { is_active: true });
+          } else {
+            await deleteJSON(`/users/${u.user_id}`);
+          }
+          const updated = await fetchJSON("/users");
+          setUsers(updated);
+        } catch (err) {
+          alert(err.message);
+        }
+      }
+
+      async function changeRole(u, newRole) {
+        try {
+          await patchJSON(`/users/${u.user_id}`, { role: newRole });
+          const updated = await fetchJSON("/users");
+          setUsers(updated);
+        } catch (err) {
+          alert(err.message);
+        }
+      }
+
+      return (
+        <div className="p-6 max-w-4xl mx-auto">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h2 className="text-lg font-semibold text-gray-900">User Management</h2>
+              <p className="text-sm text-gray-500">Manage who has access and what they can do</p>
+            </div>
+            <button onClick={() => setCreating(true)}
+              className="bg-blue-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-blue-700">
+              + Add User
+            </button>
+          </div>
+
+          {creating && (
+            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
+              <h3 className="text-sm font-medium text-blue-900 mb-3">New User</h3>
+              <form onSubmit={handleCreate} className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-gray-600 mb-1">Username</label>
+                  <input value={form.username} onChange={e => setForm({ ...form, username: e.target.value })}
+                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm" placeholder="jane.smith" />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-600 mb-1">Password</label>
+                  <input type="password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })}
+                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm" placeholder="min 8 chars" />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-600 mb-1">Role</label>
+                  <select value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}
+                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm">
+                    {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-600 mb-1">Display name (optional)</label>
+                  <input value={form.display_name} onChange={e => setForm({ ...form, display_name: e.target.value })}
+                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm" placeholder="Jane Smith" />
+                </div>
+                {formError && <div className="col-span-2 text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2">{formError}</div>}
+                <div className="col-span-2 flex gap-2">
+                  <button type="submit" disabled={loading || !form.username || !form.password}
+                    className="bg-blue-600 text-white text-sm px-4 py-1.5 rounded hover:bg-blue-700 disabled:opacity-50">
+                    {loading ? "Creating…" : "Create"}
+                  </button>
+                  <button type="button" onClick={() => { setCreating(false); setFormError(null); }}
+                    className="text-sm text-gray-500 px-4 py-1.5 rounded hover:bg-gray-100">Cancel</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {users === null ? (
+            <div className="text-sm text-gray-400 text-center py-8">Loading…</div>
+          ) : (
+            <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200">
+                  <tr>{["Username", "Display Name", "Role", "Status", "Last Login", "Actions"].map(h =>
+                    <th key={h} className="text-left px-4 py-3 text-xs font-medium text-gray-500 uppercase">{h}</th>
+                  )}</tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {users.map(u => (
+                    <tr key={u.user_id} className={u.is_active ? "hover:bg-gray-50" : "opacity-50 bg-gray-50"}>
+                      <td className="px-4 py-3 font-mono text-xs text-gray-700">{u.username}</td>
+                      <td className="px-4 py-3 text-gray-700">{u.display_name || "—"}</td>
+                      <td className="px-4 py-3">
+                        {u.user_id === currentUser.user_id ? (
+                          <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${ROLE_COLORS[u.role]}`}>{u.role}</span>
+                        ) : (
+                          <select value={u.role} onChange={e => changeRole(u, e.target.value)}
+                            className={`text-xs font-medium rounded px-2 py-0.5 border-0 ${ROLE_COLORS[u.role]} cursor-pointer`}>
+                            {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+                          </select>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className={`inline-block px-2 py-0.5 rounded text-xs ${u.is_active ? "bg-green-100 text-green-700" : "bg-red-100 text-red-600"}`}>
+                          {u.is_active ? "Active" : "Inactive"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-gray-400">{u.last_login_at ? new Date(u.last_login_at).toLocaleString() : "Never"}</td>
+                      <td className="px-4 py-3">
+                        {u.user_id !== currentUser.user_id && (
+                          <button onClick={() => toggleActive(u)}
+                            className={`text-xs ${u.is_active ? "text-red-500 hover:text-red-700" : "text-green-500 hover:text-green-700"}`}>
+                            {u.is_active ? "Deactivate" : "Reactivate"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     // ─── Main App ───────────────────────────────────────────
     function App() {
       const [jobId, setJobId] = useState(null);
@@ -1009,6 +1272,38 @@
       const [progress, setProgress] = useState(null);
       const [analysisReady, setAnalysisReady] = useState(false);
       const esRef = useRef(null);
+
+      // v1.6: Auth state — null = loading, false = not logged in, object = user
+      const [currentUser, setCurrentUser] = useState(null);
+      const [authChecked, setAuthChecked] = useState(false);
+
+      // Check if auth is enabled and token is valid on mount
+      useEffect(() => {
+        fetchJSON("/health").then(h => {
+          if (!h || !h.auth_enabled) {
+            // Auth disabled — skip login
+            setCurrentUser({ role: "TECH_LEAD", display_name: "Anonymous", username: "anonymous", user_id: "anon" });
+            setAuthChecked(true);
+          } else {
+            const token = localStorage.getItem("ipa_token");
+            if (!token) { setAuthChecked(true); return; }
+            fetchJSON("/auth/me").then(u => {
+              setCurrentUser(u);
+              setAuthChecked(true);
+            }).catch(() => {
+              localStorage.removeItem("ipa_token");
+              setAuthChecked(true);
+            });
+          }
+        }).catch(() => setAuthChecked(true));
+      }, []);
+
+      function handleLogin(user) { setCurrentUser(user); }
+      function handleLogout() {
+        localStorage.removeItem("ipa_token");
+        setCurrentUser(null);
+        setJobId(null); setStrategy(null); setGraph(null); setGroups(null);
+      }
 
       const fetchJobData = useCallback(async (id) => {
         setLoading(true);
@@ -1065,11 +1360,43 @@
 
       useEffect(() => () => { if (esRef.current) esRef.current.close(); }, []);
 
-      if (!jobId) return <StartPanel onJobStarted={handleNewJob} onJobSelected={loadJob} />;
+      // ── Auth gate ──
+      if (!authChecked) {
+        return (
+          <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+            <div className="spinner w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full" />
+          </div>
+        );
+      }
+      if (!currentUser) return <LoginPage onLogin={handleLogin} />;
+
+      if (!jobId && tab !== "users") return <StartPanel onJobStarted={handleNewJob} onJobSelected={loadJob} currentUser={currentUser} onLogout={handleLogout} onUserMgmt={() => setTab("users")} />;
+
+      if (tab === "users" && currentUser.role === "TECH_LEAD") {
+        return (
+          <div className="min-h-screen bg-gray-50">
+            <header className="bg-white border-b border-gray-200 px-6 py-4">
+              <div className="flex items-center justify-between">
+                <h1 className="text-xl font-semibold text-gray-900">InformaticaProjectAnalysis</h1>
+                <div className="flex items-center gap-3">
+                  <button onClick={() => setTab("dashboard")} className="text-xs text-gray-400 hover:text-gray-600">← Back</button>
+                  <span className="text-xs text-gray-400 font-medium">{currentUser.display_name || currentUser.username}</span>
+                  <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">{currentUser.role}</span>
+                  <button onClick={handleLogout} className="text-xs text-red-400 hover:text-red-600">Sign out</button>
+                </div>
+              </div>
+            </header>
+            <UserManagement currentUser={currentUser} />
+          </div>
+        );
+      }
 
       if (!analysisReady) return <ProgressScreen progress={progress} />;
 
       const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph", portfolio: "Portfolio" };
+      const availableTabs = currentUser.role === "DEVELOPER"
+        ? ["dashboard"]
+        : ["dashboard", "groups", "graph", "portfolio"];
 
       return (
         <div className="min-h-screen bg-gray-50">
@@ -1081,14 +1408,20 @@
                 <p className="text-sm text-gray-500 mt-0.5">Pre-conversion analysis · Informatica → open code</p>
               </div>
               <div className="flex items-center gap-3">
-                <button onClick={() => { if (esRef.current) esRef.current.close(); setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); setProgress(null); setAnalysisReady(false); }}
+                <button onClick={() => { if (esRef.current) esRef.current.close(); setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); setProgress(null); setAnalysisReady(false); setTab("dashboard"); }}
                   className="text-xs text-gray-400 hover:text-gray-600">← Back</button>
-                <span className="text-xs text-gray-400">v1.5.0</span>
+                <span className="text-xs text-gray-400 font-medium">{currentUser.display_name || currentUser.username}</span>
+                <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">{currentUser.role}</span>
+                {currentUser.role === "TECH_LEAD" && (
+                  <button onClick={() => setTab("users")} className="text-xs text-gray-400 hover:text-gray-600">Users</button>
+                )}
+                <button onClick={handleLogout} className="text-xs text-red-400 hover:text-red-600">Sign out</button>
+                <span className="text-xs text-gray-400">v1.6.0</span>
                 <div className="w-2 h-2 rounded-full bg-green-400" title="Connected" />
               </div>
             </div>
             <div className="flex gap-6 mt-4 border-b border-gray-100 -mb-4">
-              {["dashboard", "groups", "graph", "portfolio"].map(t => (
+              {availableTabs.map(t => (
                 <button key={t} onClick={() => setTab(t)}
                   className={`pb-3 text-sm ${tab === t ? "font-medium text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700"}`}>
                   {tabNames[t]}
@@ -1103,7 +1436,7 @@
             </div>
           ) : (
             <>
-              {tab === "dashboard" && <Dashboard strategy={strategy} graph={graph} groups={groups} jobId={jobId} jobStatus={jobStatus} onReviewSubmitted={refreshJob} />}
+              {tab === "dashboard" && <Dashboard strategy={strategy} graph={graph} groups={groups} jobId={jobId} jobStatus={jobStatus} onReviewSubmitted={refreshJob} currentUser={currentUser} />}
               {tab === "groups" && <PatternGroupsView groups={groups} jobId={jobId} onGroupsChanged={setGroups} />}
               {tab === "graph" && <DependencyGraphView strategy={strategy} graph={graph} />}
               {tab === "portfolio" && <PortfolioView jobId={jobId} />}
