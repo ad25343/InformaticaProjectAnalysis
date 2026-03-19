@@ -7,7 +7,6 @@ All data structures used across the analysis pipeline.
 from __future__ import annotations
 
 import enum
-from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -190,6 +189,9 @@ class MappingParseResult(BaseModel):
     transformations: list[TransformationDef] = Field(default_factory=list)
     parameters: list[ParameterDef] = Field(default_factory=list)
     parse_errors: list[str] = Field(default_factory=list)
+    # AI-enriched fields (populated by AI agents if enabled)
+    expression_classifications: dict[str, str] = Field(default_factory=dict)
+    sql_interpretations: dict[str, dict] = Field(default_factory=dict)
 
     @property
     def mapping_name(self) -> str:
@@ -382,7 +384,9 @@ class AnalysisSettings(BaseModel):
     confidence_threshold: float = 0.7
     detect_shared_assets: bool = True
     build_dependency_dag: bool = True
-    classify_expressions: bool = True
+    classify_expressions: bool = False  # AI feature — off by default
+    interpret_sql: bool = True          # AI feature — on by default
+    ai_refine_confidence: bool = False  # AI feature — off by default (adds latency)
 
 
 class Reviewer(BaseModel):
@@ -454,6 +458,9 @@ class AnalysisJob(BaseModel):
     strategy: StrategyJSON | None = None
     review: ReviewRecord | None = None
     audit_trail: list[dict] = Field(default_factory=list)
+    # v0.3.0+
+    preserved_overrides: list[dict] = Field(default_factory=list)
+    diff_report: dict | None = None
 
 
 # ---------------------------------------------------------------------------

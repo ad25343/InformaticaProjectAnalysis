@@ -4,8 +4,12 @@ Analysis orchestrator — runs the full 5-phase pipeline for a project.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
+import queue as stdlib_queue
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,6 +20,7 @@ from app.backend.agents.mapping_parser import parse_mapping_xml
 from app.backend.agents.pattern_grouper import group_mappings
 from app.backend.agents.source_resolver import resolve_source
 from app.backend.agents.spine_extractor import extract_spine
+from app.backend.config import settings
 from app.backend.db import database as db
 from app.backend.models.schemas import (
     AnalysisJob,
@@ -23,7 +28,6 @@ from app.backend.models.schemas import (
     GroupMember,
     MappingOverride,
     OverrideAction,
-    PatternGroup,
     ProjectConfig,
     ReviewDecision,
     ReviewRecord,
@@ -39,6 +43,7 @@ _STATE_FIELDS = [
     "project_config", "resolved_files", "parse_results",
     "project_graph", "spines", "pattern_groups",
     "unique_mappings", "strategy", "review", "audit_trail",
+    "preserved_overrides", "diff_report",
 ]
 
 
@@ -72,6 +77,24 @@ def _persist(job: AnalysisJob) -> None:
         state=_job_to_state(job),
         error=job.error,
     )
+
+
+def _notify_sync(event: str, payload: dict) -> None:
+    """Fire webhook notification synchronously (safe to call from thread)."""
+    if not settings.webhook_url:
+        return
+    try:
+        from app.backend.notifier import notify
+        loop = asyncio.new_event_loop()
+        loop.run_until_complete(notify(event, payload))
+        loop.close()
+    except Exception as exc:
+        logger.warning("Webhook notification failed: %s", exc)
+
+
+def _parse_one(file_path: Path) -> object:
+    """Parse a single mapping XML — used by ThreadPoolExecutor."""
+    return parse_mapping_xml(file_path)
 
 
 class AnalysisOrchestrator:
@@ -113,6 +136,10 @@ class AnalysisOrchestrator:
         config = parse_project_config(config_path)
         return self.create_job(config)
 
+    def _persist(self, job: AnalysisJob) -> None:
+        """Instance-level persist shim (delegates to module-level helper)."""
+        _persist(job)
+
     def update_job_config(self, job_id: str, config: ProjectConfig) -> None:
         """Update the project config for a job and persist."""
         job = self.get_job(job_id)
@@ -121,7 +148,28 @@ class AnalysisOrchestrator:
         job.project_config = config
         _persist(job)
 
-    def run_analysis(self, job_id: str) -> AnalysisJob:
+    def run_analysis_with_progress(self, job_id: str, q: stdlib_queue.Queue) -> None:
+        """Run analysis in a background thread, emitting progress events to queue q."""
+        self._progress_q = q
+
+        def _emit(phase: int, step: str, message: str, pct: int) -> None:
+            q.put_nowait({"phase": phase, "step": step, "message": message, "pct": pct})
+
+        try:
+            _emit(0, "starting", "Initialising analysis…", 2)
+            _notify_sync("analysis_started", {"job_id": job_id})
+            self.run_analysis(job_id, progress_cb=_emit)
+            job = self.get_job(job_id)
+            _emit(3, "complete", "Analysis complete", 100)
+            _notify_sync("analysis_complete", {"job_id": job_id, "project_name": job.project_name if job else ""})
+        except Exception as exc:
+            q.put_nowait({"error": str(exc), "phase": -1, "step": "error", "message": str(exc), "pct": 0})
+            _notify_sync("analysis_failed", {"job_id": job_id, "error": str(exc)})
+        finally:
+            q.put_nowait(None)  # sentinel
+            self._progress_q = None
+
+    def run_analysis(self, job_id: str, progress_cb=None) -> AnalysisJob:
         """
         Run the full analysis pipeline for a job.
 
@@ -137,9 +185,9 @@ class AnalysisOrchestrator:
             raise ValueError(f"Job not found: {job_id}")
 
         try:
-            self._run_phase_1(job)
-            self._run_phase_2(job)
-            self._run_phase_3(job)
+            self._run_phase_1(job, progress_cb=progress_cb)
+            self._run_phase_2(job, progress_cb=progress_cb)
+            self._run_phase_3(job, progress_cb=progress_cb)
         except Exception as e:
             job.status = AnalysisStatus.FAILED
             job.error = str(e)
@@ -150,56 +198,108 @@ class AnalysisOrchestrator:
 
         return job
 
-    def _run_phase_1(self, job: AnalysisJob) -> None:
+    def _run_phase_1(self, job: AnalysisJob, progress_cb=None) -> None:
         """Phase 1: Discovery — resolve source, parse all mappings, build graph."""
         config = job.project_config
+        _cb = progress_cb or (lambda *a: None)
 
         # Step 1.1: Source resolution
         job.status = AnalysisStatus.RESOLVING_SOURCE
         job.current_phase = 1
         job.updated_at = datetime.now(timezone.utc).isoformat()
         _persist(job)
+        _cb(1, "resolve", "Resolving source files…", 5)
 
         resolved_files = resolve_source(config)
         job.resolved_files = [str(f) for f in resolved_files]
+        _cb(1, "resolve", f"Found {len(resolved_files)} XML files", 10)
 
-        logger.info(
-            "Phase 1.1: Resolved %d files for %s",
-            len(resolved_files), job.project_name,
-        )
+        logger.info("Phase 1.1: Resolved %d files for %s", len(resolved_files), job.project_name)
 
-        # Step 1.2: Parse all mapping XMLs
+        # Step 1.2: Parse all mapping XMLs (with parse cache + optional parallelism)
         job.status = AnalysisStatus.PARSING
         _persist(job)
 
         parse_results = []
         seen_hashes: set[str] = set()
         seen_names: set[str] = set()
-        for file_path in resolved_files:
-            try:
-                result = parse_mapping_xml(file_path)
-                if result.file_hash in seen_hashes:
-                    logger.debug("Skipping duplicate (hash): %s", file_path)
-                    continue
-                if result.mapping_name in seen_names:
-                    logger.debug("Skipping duplicate (name): %s", file_path)
-                    continue
-                seen_hashes.add(result.file_hash)
-                seen_names.add(result.mapping_name)
-                parse_results.append(result)
-            except Exception as e:
-                logger.warning("Failed to parse %s: %s", file_path, e)
+        cache_hits = 0
+        now_str = datetime.now(timezone.utc).isoformat()
+
+        total_files = len(resolved_files)
+
+        def _get_or_parse(file_path: Path):
+            raw = file_path.read_bytes()
+            file_hash = hashlib.sha256(raw).hexdigest()
+            cached = db.get_cached_parse(file_hash)
+            if cached:
+                from app.backend.models.schemas import MappingParseResult
+                return MappingParseResult.model_validate_json(cached["result_json"]), True
+            result = parse_mapping_xml(file_path)
+            db.upsert_cached_parse(result.file_hash, result.mapping_name,
+                                   result.model_dump_json(), now_str)
+            return result, False
+
+        if total_files >= 8:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = {pool.submit(_get_or_parse, f): f for f in resolved_files}
+                done = 0
+                for future in as_completed(futures):
+                    done += 1
+                    pct = 10 + int((done / total_files) * 20)
+                    _cb(1, "parse", f"Parsed {done}/{total_files} mappings…", pct)
+                    try:
+                        result, from_cache = future.result()
+                        if result.file_hash in seen_hashes or result.mapping_name in seen_names:
+                            continue
+                        seen_hashes.add(result.file_hash)
+                        seen_names.add(result.mapping_name)
+                        parse_results.append(result)
+                        if from_cache:
+                            cache_hits += 1
+                    except Exception as e:
+                        logger.warning("Failed to parse %s: %s", futures[future], e)
+        else:
+            for i, file_path in enumerate(resolved_files):
+                pct = 10 + int(((i + 1) / max(total_files, 1)) * 20)
+                _cb(1, "parse", f"Parsing {file_path.name}…", pct)
+                try:
+                    result, from_cache = _get_or_parse(file_path)
+                    if result.file_hash in seen_hashes or result.mapping_name in seen_names:
+                        continue
+                    seen_hashes.add(result.file_hash)
+                    seen_names.add(result.mapping_name)
+                    parse_results.append(result)
+                    if from_cache:
+                        cache_hits += 1
+                except Exception as e:
+                    logger.warning("Failed to parse %s: %s", file_path, e)
 
         job.parse_results = parse_results
+        logger.info("Phase 1.2: Parsed %d/%d mappings (%d cache hits)",
+                    len(parse_results), total_files, cache_hits)
 
-        logger.info(
-            "Phase 1.2: Parsed %d/%d mappings",
-            len(parse_results), len(resolved_files),
-        )
+        # Diff report vs. most recent previous job for same project
+        self._generate_diff_report(job)
+
+        # AI: SQL interpretation (optional, gated by config flag)
+        if getattr(config.analysis, "interpret_sql", True) and settings.anthropic_api_key:
+            _cb(1, "ai_sql", "Running AI SQL interpretation…", 32)
+            try:
+                from app.backend.agents.sql_interpreter import interpret_sql_queries
+                interpretations = asyncio.run(interpret_sql_queries(parse_results))
+                name_to_pr = {pr.mapping_name: pr for pr in parse_results}
+                for mapping_name, interp in interpretations.items():
+                    if mapping_name in name_to_pr:
+                        name_to_pr[mapping_name].sql_interpretations = interp
+                logger.info("Phase 1 AI: SQL interpreted %d mappings", len(interpretations))
+            except Exception as exc:
+                logger.warning("SQL interpretation failed (non-fatal): %s", exc)
 
         # Step 1.3: Build project graph
         job.status = AnalysisStatus.BUILDING_GRAPH
         _persist(job)
+        _cb(1, "graph", "Building dependency graph…", 38)
 
         project_graph = build_project_graph(
             parse_results,
@@ -212,18 +312,56 @@ class AnalysisOrchestrator:
             len(project_graph.dependency_edges),
             len(project_graph.shared_assets),
         )
+        _cb(1, "graph", f"Graph built — {len(project_graph.dependency_edges)} edges", 40)
         _persist(job)
 
-    def _run_phase_2(self, job: AnalysisJob) -> None:
+    def _generate_diff_report(self, job: AnalysisJob) -> None:
+        """Compare current parse results to the most recent previous job for same project."""
+        try:
+            all_jobs = db.list_jobs()
+            prev_row = next(
+                (r for r in all_jobs
+                 if r["project_name"] == job.project_name and r["job_id"] != job.job_id),
+                None
+            )
+            if prev_row is None:
+                return
+            prev = _row_to_job(db.get_job(prev_row["job_id"]))
+            if not prev or not prev.parse_results:
+                return
+            current_names = {pr.mapping_name: pr.file_hash for pr in job.parse_results}
+            prev_names = {pr.mapping_name: pr.file_hash for pr in prev.parse_results}
+            added = sorted(set(current_names) - set(prev_names))
+            removed = sorted(set(prev_names) - set(current_names))
+            changed = sorted(
+                n for n in set(current_names) & set(prev_names)
+                if current_names[n] != prev_names[n]
+            )
+            job.diff_report = {
+                "compared_to_job": prev_row["job_id"],
+                "added": added,
+                "removed": removed,
+                "changed": changed,
+            }
+            logger.info("Diff: +%d -%d ~%d mappings vs job %s",
+                        len(added), len(removed), len(changed), prev_row["job_id"])
+        except Exception as exc:
+            logger.debug("Diff report generation failed (non-fatal): %s", exc)
+
+    def _run_phase_2(self, job: AnalysisJob, progress_cb=None) -> None:
         """Phase 2: Pattern grouping — extract spines and group by signature."""
+        _cb = progress_cb or (lambda *a: None)
+
         job.status = AnalysisStatus.GROUPING
         job.current_phase = 2
         job.updated_at = datetime.now(timezone.utc).isoformat()
         _persist(job)
+        _cb(2, "spines", "Extracting mapping spines…", 45)
 
         # Step 2.1: Extract spines
         spines = [extract_spine(pr) for pr in job.parse_results]
         job.spines = spines
+        _cb(2, "group", "Grouping by pattern signature…", 55)
 
         # Steps 2.2–2.3: Group and classify
         pattern_groups, unique_mappings = group_mappings(
@@ -235,14 +373,46 @@ class AnalysisOrchestrator:
         job.pattern_groups = pattern_groups
         job.unique_mappings = unique_mappings
 
-        logger.info(
-            "Phase 2: %d pattern groups, %d unique mappings",
-            len(pattern_groups), len(unique_mappings),
-        )
+        logger.info("Phase 2: %d pattern groups, %d unique mappings",
+                    len(pattern_groups), len(unique_mappings))
+
+        # AI: expression classification (optional)
+        if getattr(job.project_config.analysis, "classify_expressions", False) and settings.anthropic_api_key:
+            _cb(2, "ai_expr", "AI: classifying expressions…", 62)
+            try:
+                from app.backend.agents.expression_classifier import classify_expressions
+                classifications = asyncio.run(classify_expressions(job.parse_results))
+                name_to_pr = {pr.mapping_name: pr for pr in job.parse_results}
+                for key, label in classifications.items():
+                    mname, _, port = key.partition("::")
+                    if mname in name_to_pr:
+                        name_to_pr[mname].expression_classifications[port] = label
+                logger.info("Phase 2 AI: classified %d expressions", len(classifications))
+            except Exception as exc:
+                logger.warning("Expression classification failed (non-fatal): %s", exc)
+
+        # AI: confidence refinement (optional, default off — adds latency)
+        if getattr(job.project_config.analysis, "ai_refine_confidence", False) and settings.anthropic_api_key:
+            _cb(2, "ai_conf", "AI: refining confidence scores…", 70)
+            try:
+                from app.backend.agents.confidence_refiner import refine_confidence
+                job.pattern_groups = asyncio.run(
+                    refine_confidence(job.pattern_groups, job.parse_results)
+                )
+            except Exception as exc:
+                logger.warning("Confidence refinement failed (non-fatal): %s", exc)
+
+        # Re-apply preserved overrides from previous run
+        self._apply_preserved_overrides(job)
+
+        _cb(2, "group", f"Grouped — {len(pattern_groups)} patterns, {len(unique_mappings)} unique", 75)
         _persist(job)
 
-    def _run_phase_3(self, job: AnalysisJob) -> None:
+    def _run_phase_3(self, job: AnalysisJob, progress_cb=None) -> None:
         """Phase 3: Generate strategy JSON."""
+        _cb = progress_cb or (lambda *a: None)
+        _cb(3, "strategy", "Generating strategy document…", 80)
+
         job.status = AnalysisStatus.GENERATING_STRATEGY
         job.current_phase = 3
         job.updated_at = datetime.now(timezone.utc).isoformat()
@@ -289,6 +459,9 @@ class AnalysisOrchestrator:
         job.updated_at = datetime.now(timezone.utc).isoformat()
         _persist(job)
 
+        if progress_cb:
+            progress_cb(3, "strategy", f"Strategy ready — {summary.scope_reduction_pct}% scope reduction", 90)
+
         logger.info(
             "Phase 3: Strategy generated — %d groups, %d unique, %.1f%% scope reduction",
             summary.pattern_groups,
@@ -299,6 +472,28 @@ class AnalysisOrchestrator:
     # ------------------------------------------------------------------
     # Phase 4: Human Review Gate
     # ------------------------------------------------------------------
+
+    def _apply_preserved_overrides(self, job: AnalysisJob) -> None:
+        """Re-apply CONFIRM/INDIVIDUALIZE overrides from a previous run."""
+        if not job.preserved_overrides:
+            return
+        applied = 0
+        for ov in job.preserved_overrides:
+            action = ov.get("action")
+            mapping_name = ov.get("mapping_name")
+            from_group = ov.get("from_group")
+            to_group = ov.get("to_group")  # noqa: F841
+            try:
+                if action == OverrideAction.CONFIRM.value:
+                    self._confirm_mapping(job, mapping_name, from_group)
+                    applied += 1
+                elif action == OverrideAction.INDIVIDUALIZE.value:
+                    self._individualize_mapping(job, mapping_name, from_group)
+                    applied += 1
+            except ValueError:
+                logger.debug("Preserved override skipped (mapping not found): %s", mapping_name)
+        if applied:
+            logger.info("Re-applied %d/%d preserved overrides", applied, len(job.preserved_overrides))
 
     def submit_review(
         self,
@@ -330,7 +525,6 @@ class AnalysisOrchestrator:
 
         if decision == ReviewDecision.APPROVED:
             job.status = AnalysisStatus.APPROVED
-            # Attach review metadata to strategy JSON
             if job.strategy:
                 job.strategy.review = {
                     "approved_at": now,
@@ -342,11 +536,12 @@ class AnalysisOrchestrator:
                     ],
                     "notes": notes,
                 }
+            _notify_sync("review_approved", {"job_id": job_id, "reviewer": reviewer_name})
         else:
             job.status = AnalysisStatus.REJECTED
+            _notify_sync("review_rejected", {"job_id": job_id, "reviewer": reviewer_name})
 
         job.updated_at = now
-
         job.audit_trail.append({
             "action": f"review:{decision.value.lower()}",
             "reviewer_name": reviewer_name,
@@ -389,6 +584,15 @@ class AnalysisOrchestrator:
                 "timestamp": now,
                 "details": ov.model_dump(),
             })
+
+            # Track for override preservation across re-runs
+            if ov.action in (OverrideAction.CONFIRM, OverrideAction.INDIVIDUALIZE):
+                job.preserved_overrides.append({
+                    "action": ov.action.value,
+                    "mapping_name": ov.mapping_name,
+                    "from_group": ov.from_group,
+                    "to_group": ov.to_group,
+                })
 
         self._rebuild_strategy_summary(job)
         job.updated_at = now
@@ -530,6 +734,6 @@ class AnalysisOrchestrator:
             return None
         return _row_to_job(row)
 
-    def list_jobs(self) -> list[dict]:
+    def list_jobs(self, limit: int = 50, offset: int = 0) -> list[dict]:
         """List all jobs (lightweight — no state decompression)."""
-        return db.list_jobs()
+        return db.list_jobs(limit=limit, offset=offset)

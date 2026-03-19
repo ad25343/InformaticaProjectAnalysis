@@ -106,6 +106,15 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC)"
         )
+        # v0.4.0: parse result cache keyed by file content hash
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS parse_cache (
+                file_hash    TEXT PRIMARY KEY,
+                mapping_name TEXT NOT NULL,
+                result_json  TEXT NOT NULL,
+                created_at   TEXT NOT NULL
+            )
+        """)
     logger.info("Database initialized at %s", _DB_PATH)
 
 
@@ -192,13 +201,14 @@ def update_job(
         )
 
 
-def list_jobs() -> list[dict]:
+def list_jobs(limit: int = 50, offset: int = 0) -> list[dict]:
     """List all jobs (scalar columns only — no state decompression)."""
     with _connect() as conn:
         rows = conn.execute(
             """SELECT job_id, project_name, status, current_phase,
                       created_at, updated_at, error
-               FROM jobs ORDER BY created_at DESC"""
+               FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?""",
+            (limit, offset),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -208,3 +218,29 @@ def delete_job(job_id: str) -> bool:
     with _connect() as conn:
         cursor = conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
         return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Parse cache CRUD (v0.4.0)
+# ---------------------------------------------------------------------------
+
+def get_cached_parse(file_hash: str) -> dict | None:
+    """Fetch a cached parse result by file content hash. Returns None if not found."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM parse_cache WHERE file_hash = ?", (file_hash,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def upsert_cached_parse(
+    file_hash: str, mapping_name: str, result_json: str, created_at: str
+) -> None:
+    """Insert or replace a cached parse result."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO parse_cache
+               (file_hash, mapping_name, result_json, created_at)
+               VALUES (?, ?, ?, ?)""",
+            (file_hash, mapping_name, result_json, created_at),
+        )
