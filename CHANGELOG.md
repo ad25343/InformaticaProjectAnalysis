@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] -- 2026-03-19
+
+### Fixed (PO-required rework)
+
+- AT RISK signal logic: `or` to `and` in the AT RISK threshold condition. Removed dead
+  _STATUS_THRESHOLDS dict. Correct thresholds: ON TRACK (scope >=60% AND HIGH <=20%),
+  AT RISK (scope >=40% AND HIGH <=35%), BLOCKED (else).
+- Added test_at_risk_signal unit test covering the AT RISK path (no prior coverage).
+- Extracted _executive_pdf_response, _developer_sheet_response, _portfolio_pdf_response,
+  _techlead_pdf_response helpers in main.py. Both typed FastAPI endpoints and the generic
+  router call the same helpers; Depends on typed endpoints remain meaningful.
+  _REPORT_ROLE_MAP and _REPORT_REQUIRES_JOB_ID module constants keep roles in sync.
+- Router job_id guard: raises 400 when job_id is absent for types requiring it.
+  New tests: test_techlead_via_router_missing_job_id_returns_400 and
+  test_executive_typed_endpoint_missing_job_id_returns_422.
+- Tab count assertions: assert len(sheet_names)==4 and assert 'Assigned' in sheet_names
+  added to unit and API tests.
+
+249 tests passing.
+
 ## [1.7.0] — 2026-03-19
 
 ### Added — Persona-Aware Reporting
