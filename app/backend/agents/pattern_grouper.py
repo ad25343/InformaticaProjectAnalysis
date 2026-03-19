@@ -53,7 +53,7 @@ def group_mappings(
     parse_by_name: dict[str, MappingParseResult] = {
         pr.mapping_name: pr for pr in parse_results
     }
-    spine_by_name: dict[str, MappingSpine] = {
+    spine_by_name: dict[str, MappingSpine] = {  # noqa: F841
         s.mapping_name: s for s in spines
     }
 

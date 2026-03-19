@@ -14,7 +14,6 @@ import logging
 from collections import defaultdict
 
 from app.backend.models.schemas import (
-    Connector,
     MappingParseResult,
     MappingSpine,
     SpineStep,
@@ -94,7 +93,7 @@ def extract_spine(parse_result: MappingParseResult) -> MappingSpine:
     roots = all_from - all_to
 
     # Find leaf nodes (targets — no outgoing edges from mapping connectors)
-    leaves = all_to - all_from
+    leaves = all_to - all_from  # noqa: F841
 
     # BFS from roots to build ordered spine
     visited: set[str] = set()

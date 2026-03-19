@@ -40,7 +40,7 @@ def parse_project_config(config_path: str | Path) -> ProjectConfig:
     if not config_path.exists():
         raise ConfigParseError(f"Config file not found: {config_path}")
 
-    if not config_path.suffix in (".yaml", ".yml"):
+    if config_path.suffix not in (".yaml", ".yml"):
         raise ConfigParseError(
             f"Config file must be .yaml or .yml, got: {config_path.suffix}"
         )
