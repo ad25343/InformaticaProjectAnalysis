@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] — 2026-03-19
+
+### Added
+- **Reconciliation Test Manifest** — deterministic per-mapping test plan derived
+  from parse data (source tables, target table, join keys, column checks, null
+  checks, suggested SQL). Generated automatically at end of Phase 3.
+  New module: `app/backend/agents/reconciliation_builder.py`
+- **AI reconciliation annotation** — optional AI pass that enriches entries for
+  mappings with SQL overrides or complex expression logic; annotates with caveats
+  (e.g. "join cardinality check required"). Gated by `ANTHROPIC_API_KEY`.
+  New module: `app/backend/agents/reconciliation_annotator.py`
+- **Reconciliation Excel workbook** — 3-sheet workbook (Mapping Checks, Group
+  Templates, Suggested SQL) via `GET /api/projects/{id}/reconciliation.xlsx`.
+  New module: `app/backend/agents/reconciliation_xlsx.py`
+- **Group reconciliation templates** — parameterised test plan per pattern group
+  (2+ members); identifies which fields vary across members (source_table,
+  target_table, join_key).
+- **New endpoints:**
+  - `GET /api/projects/{id}/reconciliation.json` — download full manifest
+  - `GET /api/projects/{id}/reconciliation.xlsx` — download 3-sheet workbook
+  - `POST /api/projects/{id}/reconciliation/results` — optional POST-back from
+    conversion tool reporting PASS/FAIL/PARTIAL per mapping
+- Artifacts listing (`GET /api/projects/{id}/artifacts`) now includes
+  reconciliation.json and reconciliation.xlsx when manifest is available
+- `ReconciliationManifest`, `MappingReconciliation`, `GroupReconciliationTemplate`,
+  `GroupReconciliationMember`, `SuggestedSQL`, `ReconciliationResult` models
+- `generate_reconciliation_manifest: bool = True` and
+  `reconciliation_key_hint: str` added to `AnalysisSettings`
+- `reconciliation_manifest` and `reconciliation_results` fields on `AnalysisJob`
+- 24 new unit tests covering key inference, null checks, SQL generation,
+  manifest build, group templates, and Excel workbook structure
+
+### Changed
+- Phase 3 progress range adjusted: strategy at 88%, reconciliation at 92%,
+  AI annotation at 95%, status set to AWAITING_REVIEW after all Phase 3 work
+
+---
+
 ## [0.2.0] — 2026-03-18
 
 ### Added

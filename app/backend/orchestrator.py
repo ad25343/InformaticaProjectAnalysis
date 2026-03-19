@@ -44,6 +44,8 @@ _STATE_FIELDS = [
     "project_graph", "spines", "pattern_groups",
     "unique_mappings", "strategy", "review", "audit_trail",
     "preserved_overrides", "diff_report",
+    # v1.1
+    "reconciliation_manifest", "reconciliation_results",
 ]
 
 
@@ -409,7 +411,7 @@ class AnalysisOrchestrator:
         _persist(job)
 
     def _run_phase_3(self, job: AnalysisJob, progress_cb=None) -> None:
-        """Phase 3: Generate strategy JSON."""
+        """Phase 3: Generate strategy JSON + reconciliation manifest."""
         _cb = progress_cb or (lambda *a: None)
         _cb(3, "strategy", "Generating strategy document…", 80)
 
@@ -455,12 +457,37 @@ class AnalysisOrchestrator:
         )
 
         job.strategy = strategy
-        job.status = AnalysisStatus.AWAITING_REVIEW
         job.updated_at = datetime.now(timezone.utc).isoformat()
         _persist(job)
 
-        if progress_cb:
-            progress_cb(3, "strategy", f"Strategy ready — {summary.scope_reduction_pct}% scope reduction", 90)
+        _cb(3, "strategy", f"Strategy ready — {summary.scope_reduction_pct}% scope reduction", 88)
+
+        # v1.1: Reconciliation manifest generation (deterministic — always runs if enabled)
+        if getattr(job.project_config.analysis, "generate_reconciliation_manifest", True):
+            _cb(3, "reconciliation", "Building reconciliation test manifest…", 92)
+            try:
+                from app.backend.agents.reconciliation_builder import build_reconciliation_manifest
+                job.reconciliation_manifest = build_reconciliation_manifest(job)
+                logger.info("Phase 3: Reconciliation manifest — %d mappings, %d group templates",
+                            job.reconciliation_manifest.mapping_count,
+                            len(job.reconciliation_manifest.group_templates))
+            except Exception as exc:
+                logger.warning("Reconciliation manifest build failed (non-fatal): %s", exc)
+
+            # AI annotation (optional — only if API key present)
+            if settings.anthropic_api_key and job.reconciliation_manifest:
+                _cb(3, "reconciliation_ai", "AI: annotating complex reconciliation checks…", 95)
+                try:
+                    from app.backend.agents.reconciliation_annotator import annotate_reconciliation_manifest
+                    job.reconciliation_manifest = asyncio.run(
+                        annotate_reconciliation_manifest(job.reconciliation_manifest, job)
+                    )
+                except Exception as exc:
+                    logger.warning("Reconciliation AI annotation failed (non-fatal): %s", exc)
+
+        job.status = AnalysisStatus.AWAITING_REVIEW
+        job.updated_at = datetime.now(timezone.utc).isoformat()
+        _persist(job)
 
         logger.info(
             "Phase 3: Strategy generated — %d groups, %d unique, %.1f%% scope reduction",

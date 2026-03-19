@@ -387,6 +387,9 @@ class AnalysisSettings(BaseModel):
     classify_expressions: bool = False  # AI feature — off by default
     interpret_sql: bool = True          # AI feature — on by default
     ai_refine_confidence: bool = False  # AI feature — off by default (adds latency)
+    # v1.1
+    generate_reconciliation_manifest: bool = True
+    reconciliation_key_hint: str = r".*_ID$"  # regex for identifying join-key columns
 
 
 class Reviewer(BaseModel):
@@ -435,6 +438,68 @@ class ProjectConfig(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Reconciliation Models (v1.1)
+# ---------------------------------------------------------------------------
+
+class SuggestedSQL(BaseModel):
+    """Row-count and mismatch SQL snippets for a mapping's reconciliation."""
+    source_count: str = ""
+    target_count: str = ""
+    mismatch_check: str = ""
+
+
+class MappingReconciliation(BaseModel):
+    """Per-mapping reconciliation test plan derived from parse data."""
+    mapping_name: str
+    source_tables: list[str] = Field(default_factory=list)
+    target_table: str = ""
+    join_key: list[str] = Field(default_factory=list)
+    column_checks: list[str] = Field(default_factory=list)
+    row_count_check: bool = True
+    null_checks: list[str] = Field(default_factory=list)
+    suggested_sql: SuggestedSQL = Field(default_factory=SuggestedSQL)
+    # Populated by AI annotation when SQL overrides or complex expressions are present
+    notes: str = ""
+    ai_annotated: bool = False
+
+
+class GroupReconciliationMember(BaseModel):
+    """One mapping's parameterized values within a group template."""
+    mapping_name: str
+    source_table: str = ""
+    target_table: str = ""
+    join_key: str = ""
+
+
+class GroupReconciliationTemplate(BaseModel):
+    """Group-level reconciliation template — one set of checks, parameterized."""
+    group_id: str
+    group_name: str
+    description: str = ""
+    parameterised_by: list[str] = Field(default_factory=list)
+    members: list[GroupReconciliationMember] = Field(default_factory=list)
+
+
+class ReconciliationManifest(BaseModel):
+    """Full reconciliation manifest for a project — all mappings + group templates."""
+    job_id: str
+    project_name: str
+    generated_at: str = ""
+    mapping_count: int = 0
+    mappings: list[MappingReconciliation] = Field(default_factory=list)
+    group_templates: list[GroupReconciliationTemplate] = Field(default_factory=list)
+
+
+class ReconciliationResult(BaseModel):
+    """Optional POST-back from the conversion tool reporting test outcomes."""
+    job_id: str
+    mapping_name: str
+    result: str  # PASS | FAIL | PARTIAL
+    notes: str = ""
+    tested_at: str = ""
+
+
+# ---------------------------------------------------------------------------
 # Analysis Job Model
 # ---------------------------------------------------------------------------
 
@@ -461,6 +526,9 @@ class AnalysisJob(BaseModel):
     # v0.3.0+
     preserved_overrides: list[dict] = Field(default_factory=list)
     diff_report: dict | None = None
+    # v1.1+
+    reconciliation_manifest: ReconciliationManifest | None = None
+    reconciliation_results: list[ReconciliationResult] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

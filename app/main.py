@@ -26,6 +26,7 @@ from app.backend.db import database as db
 from app.backend.models.schemas import (
     GroupNoteRequest,
     OverrideRequest,
+    ReconciliationResult,
     ReviewRequest,
 )
 from app.backend.orchestrator import AnalysisOrchestrator
@@ -533,7 +534,70 @@ def get_artifacts(job_id: str):
             {"name": "strategy.xlsx", "url": f"{base}/strategy.xlsx", "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
             {"name": "strategy.pdf", "url": f"{base}/strategy.pdf", "media_type": "application/pdf"},
         ]
+        if job.reconciliation_manifest is not None:
+            artifacts += [
+                {"name": "reconciliation.json", "url": f"{base}/reconciliation.json", "media_type": "application/json"},
+                {"name": "reconciliation.xlsx", "url": f"{base}/reconciliation.xlsx", "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+            ]
     return {"artifacts": artifacts}
+
+
+@app.get("/api/projects/{job_id}/reconciliation.json")
+def get_reconciliation_json(job_id: str):
+    """Download the reconciliation test manifest as JSON."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    if job.reconciliation_manifest is None:
+        raise HTTPException(status_code=404, detail="Reconciliation manifest not yet generated")
+    filename = f"{job.project_name}_reconciliation.json"
+    return StreamingResponse(
+        iter([job.reconciliation_manifest.model_dump_json(indent=2).encode()]),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/projects/{job_id}/reconciliation.xlsx")
+def get_reconciliation_xlsx(job_id: str):
+    """Download the reconciliation test manifest as Excel."""
+    from io import BytesIO
+    from app.backend.agents.reconciliation_xlsx import generate_reconciliation_xlsx
+
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    if job.reconciliation_manifest is None:
+        raise HTTPException(status_code=404, detail="Reconciliation manifest not yet generated")
+    buf: BytesIO = generate_reconciliation_xlsx(job.reconciliation_manifest)
+    filename = f"{job.project_name}_reconciliation.xlsx"
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/projects/{job_id}/reconciliation/results")
+@limiter.limit("10/minute")
+def post_reconciliation_results(job_id: str, result: ReconciliationResult, request: Request):
+    """
+    Optional POST-back from the conversion tool reporting reconciliation test outcomes.
+    Stores the result on the job for visibility in the UI.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    from datetime import datetime, timezone
+    result.job_id = job_id
+    result.tested_at = result.tested_at or datetime.now(timezone.utc).isoformat()
+    # Replace existing result for the same mapping, or append
+    existing = [r for r in job.reconciliation_results if r.mapping_name != result.mapping_name]
+    existing.append(result)
+    job.reconciliation_results = existing
+    from app.backend.orchestrator import _persist
+    _persist(job)
+    return {"status": "ok", "mapping_name": result.mapping_name, "result": result.result}
 
 
 @app.get("/api/audit")
