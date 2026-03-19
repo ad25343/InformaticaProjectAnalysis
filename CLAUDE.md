@@ -125,7 +125,7 @@ tests/
 
 ---
 
-## What's built (v1.6.0)
+## What's built (v1.6.1)
 
 ### Core pipeline (v1.0.0)
 - [x] Project config YAML parsing and validation (`project.programme` grouping key added in v1.5)
@@ -200,11 +200,11 @@ tests/
 - [x] `GET /api/programmes/{name}` — aggregate: per-project summary + programme totals (mappings, hours, complexity, platform, SCD2)
 - [x] Portfolio UI tab: programme card selector, totals KPIs, complexity/platform legends, per-project comparison table
 
-### v1.6 — Persona-Based Authentication
+### v1.6 — Persona-Based Authentication (v1.6.0 + v1.6.1 rework)
 - [x] Four roles: TECH_LEAD, MANAGER, DEVELOPER, ANALYST (UserRole enum)
 - [x] JWT authentication (HS256, 8-hour expiry) — `python-jose[cryptography]`
 - [x] bcrypt password hashing (12 rounds) — `passlib[bcrypt]`
-- [x] `POST /api/auth/login`, `GET /api/auth/me`
+- [x] `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` (stub; stateless)
 - [x] User management endpoints (TECH_LEAD only): GET/POST/PATCH/DELETE `/api/users`
 - [x] `users` SQLite table (user_id, username, password_hash, role, display_name, is_active, created_at, last_login_at)
 - [x] `AUTH_ENABLED` config flag (default False — backward compat; no login required unless set)
@@ -213,7 +213,10 @@ tests/
 - [x] Login page UI — full-screen login form with error display, spinner
 - [x] User Management UI — inline role dropdown, deactivate button, TECH_LEAD guard
 - [x] Role badge + signed-in user name in app header and start panel
-- [x] All fetchJSON/postJSON calls wire `Authorization: Bearer` header automatically
+- [x] All fetchJSON/postJSON/patchJSON/deleteJSON calls wire `Authorization: Bearer` header automatically
+- [x] **Role enforcement on all write endpoints** (v1.6.1): TECH_LEAD required for folder/trigger/zip/review/override/notes/reconciliation-results. MANAGER/DEVELOPER/ANALYST get 403. Unauthenticated gets 401.
+- [x] **Mapping assignment** (v1.6.1): `PATCH /api/projects/{id}/mappings/{mapping}/assign` (TECH_LEAD assigns by username). `GET /api/projects/{id}/assignments` (DEVELOPER sees own; others see all). `GroupMember.assignee` + `GroupMember.assigned_at` fields — data source for v1.7 Developer Assignment Sheet.
+- [x] **198 tests** (176 + 22 new role-enforcement tests in `tests/api/test_role_enforcement.py`)
 
 ---
 

@@ -25,6 +25,7 @@ from app.backend.auth import get_current_user, require_role
 from app.backend.config import settings
 from app.backend.db import database as db
 from app.backend.models.schemas import (
+    AssignmentRequest,
     CreateUserRequest,
     GroupNoteRequest,
     LoginRequest,
@@ -189,6 +190,18 @@ def login(req: LoginRequest):
     return {"access_token": token, "token_type": "bearer", "user": pub.model_dump()}
 
 
+@app.post("/api/auth/logout")
+def logout(current_user: UserPublic = Depends(get_current_user)):
+    """
+    Invalidate the current session token (client-side).
+
+    JWT is stateless — the server does not maintain a blocklist. Calling this
+    endpoint signals intent to log out; the client must discard the token.
+    Tokens expire naturally after 8 hours.
+    """
+    return {"ok": True, "message": "Token invalidated client-side. Please discard your access token."}
+
+
 @app.get("/api/auth/me", response_model=UserPublic)
 def me(current_user: UserPublic = Depends(get_current_user)):
     """Return the currently authenticated user."""
@@ -271,10 +284,14 @@ def health():
 
 @app.post("/api/projects/folder")
 @limiter.limit("10/minute")
-def start_analysis_from_folder(request: Request, body: FolderRequest, _auth=None):
-    """Start analysis from a project config YAML file path (async via SSE)."""
+def start_analysis_from_folder(
+    request: Request,
+    body: FolderRequest,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
+    """Start analysis from a project config YAML file path (async via SSE). TECH_LEAD only."""
     import asyncio
-    _auth = verify_api_key(request.headers.get("x-api-key", ""))
+    verify_api_key(request.headers.get("x-api-key", ""))
 
     # Validate path
     if ".." in body.config_path:
@@ -303,8 +320,12 @@ def start_analysis_from_folder(request: Request, body: FolderRequest, _auth=None
 
 @app.post("/api/projects/trigger")
 @limiter.limit("10/minute")
-def trigger_analysis(request: Request, body: TriggerRequest):
-    """Trigger analysis with inline config (CI/CD use)."""
+def trigger_analysis(
+    request: Request,
+    body: TriggerRequest,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
+    """Trigger analysis with inline config (CI/CD use). TECH_LEAD only."""
     import asyncio
     from app.backend.models.schemas import (
         AnalysisSettings, OutputConfig, ProjectConfig, ProjectScope, ProjectSource, ReviewConfig,
@@ -348,8 +369,11 @@ def trigger_analysis(request: Request, body: TriggerRequest):
 
 @app.post("/api/projects/zip")
 @limiter.limit("5/minute")
-async def start_analysis_from_zip(request: Request):
-    """Upload a ZIP file and start analysis."""
+async def start_analysis_from_zip(
+    request: Request,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
+    """Upload a ZIP file and start analysis. TECH_LEAD only."""
     import asyncio
     from fastapi import UploadFile
     from app.backend.models.schemas import (
@@ -564,8 +588,12 @@ def get_dependency_graph(job_id: str):
 # ---------------------------------------------------------------------------
 
 @app.post("/api/projects/{job_id}/review")
-def submit_review(job_id: str, request: ReviewRequest):
-    """Submit APPROVE or REJECT decision."""
+def submit_review(
+    job_id: str,
+    request: ReviewRequest,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
+    """Submit APPROVE or REJECT decision. TECH_LEAD only."""
     try:
         job = orchestrator.submit_review(
             job_id=job_id,
@@ -581,8 +609,12 @@ def submit_review(job_id: str, request: ReviewRequest):
 
 
 @app.post("/api/projects/{job_id}/override")
-def submit_overrides(job_id: str, request: OverrideRequest):
-    """Apply mapping overrides (confirm/move/individualize)."""
+def submit_overrides(
+    job_id: str,
+    request: OverrideRequest,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
+    """Apply mapping overrides (confirm/move/individualize). TECH_LEAD only."""
     try:
         job = orchestrator.apply_overrides(
             job_id=job_id,
@@ -595,9 +627,92 @@ def submit_overrides(job_id: str, request: OverrideRequest):
     return [g.model_dump() for g in job.pattern_groups]
 
 
+@app.patch("/api/projects/{job_id}/mappings/{mapping_name}/assign")
+def assign_mapping(
+    job_id: str,
+    mapping_name: str,
+    request: AssignmentRequest,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
+    """
+    Assign a mapping to a developer (by username). TECH_LEAD only.
+
+    Set assignee to empty string to unassign. The assignee username is stored
+    on GroupMember.assignee and visible via /api/projects/{id}/groups.
+    v1.7 uses this field to populate the Developer Assignment Sheet.
+    """
+    from datetime import datetime, timezone  # noqa: PLC0415
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    assigned_at = datetime.now(timezone.utc).isoformat()
+    found = False
+    for group in job.pattern_groups:
+        for member in group.members:
+            if member.mapping_name == mapping_name:
+                member.assignee = request.assignee.strip()
+                member.assigned_at = assigned_at if request.assignee.strip() else ""
+                found = True
+                break
+        if found:
+            break
+
+    if not found:
+        raise HTTPException(status_code=404, detail=f"Mapping not found: {mapping_name}")
+
+    orchestrator._persist(job)
+    return {
+        "mapping_name": mapping_name,
+        "assignee": request.assignee.strip(),
+        "assigned_at": assigned_at if request.assignee.strip() else "",
+    }
+
+
+@app.get("/api/projects/{job_id}/assignments")
+def get_assignments(
+    job_id: str,
+    current_user: UserPublic = Depends(get_current_user),
+):
+    """
+    List mapping assignments for a job.
+
+    DEVELOPER role sees only their own assignments.
+    All other roles see all assignments.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    assignments = []
+    for group in job.pattern_groups:
+        for member in group.members:
+            # DEVELOPERs see only their own work
+            if current_user.role == UserRole.DEVELOPER and member.assignee != current_user.username:
+                continue
+            if member.assignee:
+                assignments.append({
+                    "mapping_name": member.mapping_name,
+                    "group_id": group.group_id,
+                    "group_name": group.group_name,
+                    "assignee": member.assignee,
+                    "assigned_at": member.assigned_at,
+                    "complexity_band": member.complexity_band.value,
+                    "recommended_platform": member.recommended_platform.value,
+                    "estimated_effort_hours": member.estimated_effort_hours,
+                })
+
+    return {"job_id": job_id, "assignments": assignments, "total": len(assignments)}
+
+
 @app.post("/api/projects/{job_id}/groups/{group_id}/notes")
-def add_group_note(job_id: str, group_id: str, request: GroupNoteRequest):
-    """Add a reviewer note to a pattern group."""
+def add_group_note(
+    job_id: str,
+    group_id: str,
+    request: GroupNoteRequest,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
+    """Add a reviewer note to a pattern group. TECH_LEAD only."""
     try:
         job = orchestrator.add_group_note(
             job_id=job_id,
@@ -688,10 +803,15 @@ def get_reconciliation_xlsx(job_id: str):
 
 @app.post("/api/projects/{job_id}/reconciliation/results")
 @limiter.limit("10/minute")
-def post_reconciliation_results(job_id: str, result: ReconciliationResult, request: Request):
+def post_reconciliation_results(
+    job_id: str,
+    result: ReconciliationResult,
+    request: Request,
+    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
+):
     """
     Optional POST-back from the conversion tool reporting reconciliation test outcomes.
-    Stores the result on the job for visibility in the UI.
+    Stores the result on the job for visibility in the UI. TECH_LEAD only.
     """
     job = orchestrator.get_job(job_id)
     if job is None:

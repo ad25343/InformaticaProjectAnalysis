@@ -354,6 +354,14 @@ class GroupMember(BaseModel):
     recommended_platform: TargetPlatform = TargetPlatform.DBT
     complexity_signals: list[str] = Field(default_factory=list)
     estimated_effort_hours: float = 0.0
+    # v1.6.1: DEVELOPER assignment
+    assignee: str = ""             # Username of the assigned developer (empty = unassigned)
+    assigned_at: str = ""          # ISO timestamp of last assignment
+
+
+class AssignmentRequest(BaseModel):
+    """Request body for PATCH /api/projects/{id}/mappings/{mapping}/assign."""
+    assignee: str  # Username to assign; empty string = unassign
 
 
 class PatternGroup(BaseModel):

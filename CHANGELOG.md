@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] — 2026-03-19
+
+### Fixed (PO-required rework before v1.7)
+
+- **[HIGH] Role enforcement on core pipeline write endpoints.** `require_role(UserRole.TECH_LEAD)`
+  applied to all state-changing endpoints: `POST /api/projects/folder`, `POST /api/projects/trigger`,
+  `POST /api/projects/zip`, `POST /api/projects/{id}/review`, `POST /api/projects/{id}/override`,
+  `POST /api/projects/{id}/groups/{id}/notes`, `POST /api/projects/{id}/reconciliation/results`.
+  A MANAGER or ANALYST with a valid JWT now gets HTTP 403 on all write operations, not just user
+  management. Unauthenticated requests get 401.
+
+- **[MEDIUM] `POST /api/auth/logout` stub added.** Returns `{"ok": true, "message": "..."}`.
+  JWT is stateless (no server-side blocklist needed for dept-tool tier); the endpoint satisfies
+  the PRD §20.6 spec and the frontend's sign-out call. Requires a valid Bearer token (401 if absent).
+
+- **[MEDIUM] DEVELOPER role differentiation — mapping assignment.** Added:
+  - `GroupMember.assignee` (str) + `GroupMember.assigned_at` (ISO timestamp) fields.
+  - `PATCH /api/projects/{id}/mappings/{mapping_name}/assign` — TECH_LEAD assigns a developer by
+    username. Accepts `{"assignee": "jane.smith"}`. Empty string = unassign.
+  - `GET /api/projects/{id}/assignments` — lists assigned mappings with complexity/platform/effort
+    data. DEVELOPER role sees only mappings assigned to them (filtered by username). All other
+    roles see all assignments. This is the data source for v1.7 Developer Assignment Sheet.
+
+### Added
+
+- **22 new role-enforcement tests** in `tests/api/test_role_enforcement.py`:
+  - MANAGER/DEVELOPER/ANALYST get 403 on trigger, review, override, notes, assign endpoints
+  - Unauthenticated gets 401 on write endpoints
+  - All authenticated roles can GET /api/projects (read access open)
+  - All authenticated roles can POST /api/auth/logout
+  - Unauthenticated logout returns 401
+
 ## [1.6.0] — 2026-03-19
 
 ### Added
