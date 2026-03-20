@@ -267,6 +267,19 @@ settings:
                   <p className="text-xs text-slate-500 mt-1">or click to browse · auto-configured</p>
                 </div>
 
+                {/* Demo download */}
+                <div className="flex items-center gap-2 mb-3 p-3 bg-slate-800/60 rounded-lg border border-slate-700/60">
+                  <span className="text-sky-400 text-lg">🎯</span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-medium text-slate-300">No real data? Try the demo estate</p>
+                    <p className="text-xs text-slate-500 mt-0.5">10 synthetic mappings — SIMPLE, MEDIUM, HIGH (SCD2, multi-source, custom TX)</p>
+                  </div>
+                  <a href="/api/demo/download" download="acme_dw_demo.zip"
+                    className="flex-shrink-0 px-3 py-1.5 text-xs font-medium text-sky-400 border border-sky-600/50 rounded-md hover:bg-sky-900/30 transition-colors whitespace-nowrap">
+                    ↓ Download demo ZIP
+                  </a>
+                </div>
+
                 <div className="flex items-center gap-3 my-3">
                   <div className="flex-1 h-px bg-slate-700" />
                   <span className="text-xs text-slate-500">or use a config file</span>
@@ -1935,7 +1948,13 @@ LOG_LEVEL=INFO`
       const [loading, setLoading] = useState(false);
       const [progress, setProgress] = useState(null);
       const [analysisReady, setAnalysisReady] = useState(false);
+      const [aiEnabled, setAiEnabled] = useState(true);
+      const [bannerDismissed, setBannerDismissed] = useState(false);
       const esRef = useRef(null);
+
+      useEffect(() => {
+        fetchJSON("/system/status").then(s => setAiEnabled(s.ai_enabled)).catch(() => {});
+      }, []);
 
       const fetchJobData = useCallback(async (id) => {
         setLoading(true);
@@ -2010,7 +2029,7 @@ LOG_LEVEL=INFO`
               <div className="flex items-center gap-3">
                 <button onClick={() => { if (esRef.current) esRef.current.close(); setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); setProgress(null); setAnalysisReady(false); }}
                   className="text-xs text-slate-500 hover:text-slate-300">← Back</button>
-                <span className="text-xs text-slate-600">v1.8.0</span>
+                <span className="text-xs text-slate-600">v1.8.2</span>
                 <div className="w-2 h-2 rounded-full bg-green-400 shadow-sm shadow-green-400/50" title="Connected" />
               </div>
             </div>
@@ -2023,6 +2042,17 @@ LOG_LEVEL=INFO`
               ))}
             </div>
           </header>
+
+          {/* AI disabled banner */}
+          {!aiEnabled && !bannerDismissed && (
+            <div className="bg-amber-900/40 border-b border-amber-700/60 px-6 py-2 flex items-center gap-3">
+              <span className="text-amber-400 text-lg">⚠</span>
+              <span className="text-amber-300 text-sm flex-1">
+                <strong>AI features disabled.</strong> Set the <code className="bg-amber-900/60 px-1 rounded font-mono text-xs">ANTHROPIC_API_KEY</code> environment variable and restart the server to enable AI agents, team chat, and AI-powered group naming.
+              </span>
+              <button onClick={() => setBannerDismissed(true)} className="text-amber-600 hover:text-amber-400 text-lg leading-none">×</button>
+            </div>
+          )}
 
           {loading ? (
             <div className="flex items-center justify-center h-64">

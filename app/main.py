@@ -969,6 +969,32 @@ def get_programme_stats():
 
 
 # ---------------------------------------------------------------------------
+# System status & demo
+# ---------------------------------------------------------------------------
+
+@app.get("/api/system/status")
+def system_status():
+    """Return system capability flags — used by the UI to show/hide features."""
+    return {
+        "ai_enabled": bool(settings.anthropic_api_key),
+        "version": "1.8.2",
+    }
+
+
+@app.get("/api/demo/download")
+def download_demo_zip():
+    """Serve the bundled ACME DW demo ZIP (10 synthetic mappings)."""
+    demo_path = _FRONTEND_DIR / "demo" / "acme_dw_demo.zip"
+    if not demo_path.exists():
+        raise HTTPException(status_code=404, detail="Demo file not found")
+    return FileResponse(
+        demo_path,
+        media_type="application/zip",
+        filename="acme_dw_demo.zip",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Frontend
 # ---------------------------------------------------------------------------
 
