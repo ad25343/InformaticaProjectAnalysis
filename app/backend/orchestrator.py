@@ -48,6 +48,8 @@ _STATE_FIELDS = [
     "reconciliation_manifest", "reconciliation_results",
     # v1.3
     "workflow_parse_results",
+    # v1.8
+    "reviewer_brief", "strategy_narrative", "anomaly_report",
 ]
 
 
@@ -521,7 +523,7 @@ class AnalysisOrchestrator:
 
         # v1.1: Reconciliation manifest generation (deterministic — always runs if enabled)
         if getattr(job.project_config.analysis, "generate_reconciliation_manifest", True):
-            _cb(3, "reconciliation", "Building reconciliation test manifest…", 92)
+            _cb(3, "reconciliation", "Building reconciliation test manifest…", 96)
             try:
                 from app.backend.agents.reconciliation_builder import build_reconciliation_manifest
                 job.reconciliation_manifest = build_reconciliation_manifest(job)
@@ -533,7 +535,7 @@ class AnalysisOrchestrator:
 
             # AI annotation (optional — only if API key present)
             if settings.anthropic_api_key and job.reconciliation_manifest:
-                _cb(3, "reconciliation_ai", "AI: annotating complex reconciliation checks…", 95)
+                _cb(3, "reconciliation_ai", "AI: annotating complex reconciliation checks…", 97)
                 try:
                     from app.backend.agents.reconciliation_annotator import annotate_reconciliation_manifest
                     job.reconciliation_manifest = asyncio.run(
@@ -541,6 +543,100 @@ class AnalysisOrchestrator:
                     )
                 except Exception as exc:
                     logger.warning("Reconciliation AI annotation failed (non-fatal): %s", exc)
+
+        # ── v1.8 AI agents ────────────────────────────────────────────────────
+        if settings.anthropic_api_key:
+            # AI: Risk analysis (semantic hazard detection per mapping)
+            if settings.ai_risk_analysis:
+                _cb(3, "ai_risk", "AI: analysing migration risks…", 88)
+                try:
+                    from app.backend.agents.risk_analyst import analyse_risks
+                    risk_results = asyncio.run(analyse_risks(job.parse_results))
+                    name_to_pr = {pr.mapping_name: pr for pr in job.parse_results}
+                    for mname, flags in risk_results.items():
+                        if mname in name_to_pr:
+                            name_to_pr[mname].ai_risk_flags = flags
+                    logger.info("Phase 3 AI: risk analysis flagged %d mappings", len(risk_results))
+                except Exception as exc:
+                    logger.warning("Risk analysis failed (non-fatal): %s", exc)
+
+            # AI: Duplicate detection (structural fingerprint + Claude validation)
+            if settings.ai_duplicate_detection:
+                _cb(3, "ai_dup", "AI: detecting duplicate mappings…", 89)
+                try:
+                    from app.backend.agents.duplicate_detector import detect_duplicates
+                    dup_results = asyncio.run(detect_duplicates(job.parse_results))
+                    name_to_pr = {pr.mapping_name: pr for pr in job.parse_results}
+                    for dup_name, orig_name in dup_results.items():
+                        if dup_name in name_to_pr:
+                            name_to_pr[dup_name].likely_duplicate_of = orig_name
+                    logger.info("Phase 3 AI: detected %d duplicate mappings", len(dup_results))
+                except Exception as exc:
+                    logger.warning("Duplicate detection failed (non-fatal): %s", exc)
+
+            # AI: Group naming (human-readable business labels for pattern groups)
+            if settings.ai_group_naming:
+                _cb(3, "ai_name", "AI: naming pattern groups…", 90)
+                try:
+                    from app.backend.agents.group_namer import name_groups
+                    name_results = asyncio.run(name_groups(job.pattern_groups, job.parse_results))
+                    for pg in job.pattern_groups:
+                        if pg.group_id in name_results:
+                            pg.ai_name, pg.ai_description = name_results[pg.group_id]
+                    logger.info("Phase 3 AI: named %d groups", len(name_results))
+                except Exception as exc:
+                    logger.warning("Group naming failed (non-fatal): %s", exc)
+
+            # AI: Effort calibration (refine hour estimates with context awareness)
+            if settings.ai_effort_calibration:
+                _cb(3, "ai_effort", "AI: calibrating effort estimates…", 91)
+                try:
+                    from app.backend.agents.effort_calibrator import calibrate_effort
+                    effort_results = asyncio.run(
+                        calibrate_effort(job.parse_results, job.pattern_groups)
+                    )
+                    name_to_member: dict[str, "GroupMember"] = {}
+                    for pg in job.pattern_groups:
+                        for m in pg.members:
+                            name_to_member[m.mapping_name] = m
+                    for mname, (cal_hours, rationale) in effort_results.items():
+                        if mname in name_to_member:
+                            name_to_member[mname].calibrated_effort_hours = cal_hours
+                            name_to_member[mname].effort_rationale = rationale
+                    logger.info("Phase 3 AI: calibrated effort for %d mappings", len(effort_results))
+                except Exception as exc:
+                    logger.warning("Effort calibration failed (non-fatal): %s", exc)
+
+            # AI: Anomaly detection (hybrid statistical + Claude)
+            if settings.ai_anomaly_detection:
+                _cb(3, "ai_anomaly", "AI: detecting anomalies…", 92)
+                try:
+                    from app.backend.agents.anomaly_detector import detect_anomalies
+                    anomalies = asyncio.run(detect_anomalies(job.pattern_groups, job.parse_results))
+                    job.anomaly_report = anomalies
+                    logger.info("Phase 3 AI: detected %d anomalies", len(anomalies))
+                except Exception as exc:
+                    logger.warning("Anomaly detection failed (non-fatal): %s", exc)
+
+            # AI: Reviewer brief (markdown summary for Tech Lead pre-approval)
+            if settings.ai_reviewer_brief:
+                _cb(3, "ai_brief", "AI: generating reviewer brief…", 93)
+                try:
+                    from app.backend.agents.reviewer_brief import generate_reviewer_brief
+                    job.reviewer_brief = asyncio.run(generate_reviewer_brief(job))
+                    logger.info("Phase 3 AI: reviewer brief generated (%d chars)", len(job.reviewer_brief or ""))
+                except Exception as exc:
+                    logger.warning("Reviewer brief failed (non-fatal): %s", exc)
+
+            # AI: Strategy narrative (executive plain-text paragraph for PDFs/reports)
+            if settings.ai_strategy_narrative:
+                _cb(3, "ai_narrative", "AI: generating strategy narrative…", 94)
+                try:
+                    from app.backend.agents.strategy_narrator import generate_strategy_narrative
+                    job.strategy_narrative = asyncio.run(generate_strategy_narrative(job))
+                    logger.info("Phase 3 AI: strategy narrative generated (%d chars)", len(job.strategy_narrative or ""))
+                except Exception as exc:
+                    logger.warning("Strategy narrative failed (non-fatal): %s", exc)
 
         job.status = AnalysisStatus.AWAITING_REVIEW
         job.updated_at = datetime.now(timezone.utc).isoformat()
@@ -599,6 +695,9 @@ class AnalysisOrchestrator:
         notes: str = "",
     ) -> AnalysisJob:
         """Record APPROVE or REJECT decision and update job status."""
+        # Accept both ReviewDecision enum and plain string (e.g. "APPROVED")
+        if isinstance(decision, str):
+            decision = ReviewDecision(decision)
         job = self.get_job(job_id)
         if job is None:
             raise ValueError(f"Job not found: {job_id}")

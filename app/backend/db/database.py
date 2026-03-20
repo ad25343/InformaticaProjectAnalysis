@@ -115,6 +115,29 @@ def init_db() -> None:
                 created_at   TEXT NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id    TEXT PRIMARY KEY,
+                username   TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role       TEXT NOT NULL DEFAULT 'TECH_LEAD',
+                full_name  TEXT NOT NULL DEFAULT '',
+                is_active  INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                last_login TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                message_id TEXT PRIMARY KEY,
+                job_id     TEXT NOT NULL,
+                username   TEXT NOT NULL,
+                role       TEXT NOT NULL,
+                content    TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_job_id ON chat_messages(job_id, created_at)")
     logger.info("Database initialized at %s", _DB_PATH)
 
 
@@ -244,3 +267,48 @@ def upsert_cached_parse(
                VALUES (?, ?, ?, ?)""",
             (file_hash, mapping_name, result_json, created_at),
         )
+
+
+# ---------------------------------------------------------------------------
+# Chat CRUD (v1.8)
+# ---------------------------------------------------------------------------
+
+def save_chat_message(
+    message_id: str,
+    job_id: str,
+    username: str,
+    role: str,
+    content: str,
+    created_at: str,
+) -> None:
+    """Persist a chat message turn."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO chat_messages
+               (message_id, job_id, username, role, content, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (message_id, job_id, username, role, content, created_at),
+        )
+
+
+def get_chat_history(job_id: str, limit: int = 100) -> list[dict]:
+    """Return chat messages for a job, oldest-first, capped at limit."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT message_id, job_id, username, role, content, created_at
+               FROM chat_messages
+               WHERE job_id = ?
+               ORDER BY created_at ASC
+               LIMIT ?""",
+            (job_id, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def clear_chat_history(job_id: str) -> int:
+    """Delete all chat messages for a job. Returns deleted count."""
+    with _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM chat_messages WHERE job_id = ?", (job_id,)
+        )
+        return cursor.rowcount

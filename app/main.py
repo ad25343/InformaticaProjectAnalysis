@@ -24,6 +24,8 @@ from app.backend.agents.config_parser import ConfigParseError
 from app.backend.config import settings
 from app.backend.db import database as db
 from app.backend.models.schemas import (
+    ChatRequest,
+    ChatResponse,
     GroupNoteRequest,
     OverrideRequest,
     ReconciliationResult,
@@ -78,7 +80,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="InformaticaProjectAnalysis",
-    version="0.3.0",
+    version="1.8.0",
     description="Informatica PowerCenter project analysis and pattern grouping tool",
     lifespan=lifespan,
 )
@@ -162,7 +164,7 @@ def verify_api_key(x_api_key: str = Header(default="")) -> None:
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "version": "0.2.0"}
+    return {"status": "ok", "version": "1.8.0"}
 
 
 @app.post("/api/projects/folder")
@@ -520,6 +522,31 @@ def get_diff_report(job_id: str):
     return {"diff_report": job.diff_report}
 
 
+@app.get("/api/projects/{job_id}/anomalies")
+def get_anomaly_report(job_id: str):
+    """Get the AI-detected anomaly report for a job (v1.8)."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return {
+        "job_id": job_id,
+        "anomaly_count": len(job.anomaly_report),
+        "anomalies": job.anomaly_report,
+    }
+
+
+@app.get("/api/projects/{job_id}/reviewer-brief")
+def get_reviewer_brief(job_id: str):
+    """Get the AI-generated reviewer brief for a job (v1.8)."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return {
+        "job_id": job_id,
+        "reviewer_brief": job.reviewer_brief,
+    }
+
+
 @app.get("/api/projects/{job_id}/artifacts")
 def get_artifacts(job_id: str):
     """List available download artifacts for a job."""
@@ -754,6 +781,127 @@ def get_audit_trail(job_id: str | None = Query(default=None)):
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
         return {"audit_entries": job.audit_trail}
     return {"audit_entries": []}
+
+
+# ---------------------------------------------------------------------------
+# v1.8 Team Chat  (all roles — open; username from X-Username header)
+# ---------------------------------------------------------------------------
+
+@app.post("/api/projects/{job_id}/chat")
+@limiter.limit("30/minute")
+async def post_chat_message(job_id: str, body: ChatRequest, request: Request):
+    """
+    Send a message to the project's AI chat assistant.
+
+    The assistant has full context of the analysis strategy, groups, risks,
+    and anomalies. All team members can use this.
+
+    Optional: pass X-Username and X-Role headers to personalize responses.
+    """
+    if not settings.chat_enabled:
+        raise HTTPException(status_code=503, detail="Team chat is not enabled on this server")
+
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    if not settings.anthropic_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="AI features require ANTHROPIC_API_KEY to be configured"
+        )
+
+    username = request.headers.get("X-Username", "user")
+    role     = request.headers.get("X-Role", "")
+
+    # Fetch conversation history for this job
+    history_rows = db.get_chat_history(job_id, limit=settings.chat_history_limit)
+    from app.backend.models.schemas import ChatMessage as ChatMsg
+    history = [
+        ChatMsg(
+            message_id=r["message_id"],
+            job_id=r["job_id"],
+            username=r["username"],
+            role=r["role"],
+            content=r["content"],
+            created_at=r["created_at"],
+        )
+        for r in history_rows
+    ]
+
+    # Persist the user message
+    from datetime import datetime, timezone
+    import uuid as _uuid
+    now = datetime.now(timezone.utc).isoformat()
+    user_msg_id = _uuid.uuid4().hex[:16]
+    db.save_chat_message(
+        message_id=user_msg_id,
+        job_id=job_id,
+        username=username,
+        role="user",
+        content=body.message,
+        created_at=now,
+    )
+
+    # Run the AI chat turn
+    from app.backend.agents.team_chat import chat_turn
+    reply = await chat_turn(job, history, body.message, username=username, role=role)
+
+    # Persist the assistant reply
+    asst_msg_id = _uuid.uuid4().hex[:16]
+    now2 = datetime.now(timezone.utc).isoformat()
+    db.save_chat_message(
+        message_id=asst_msg_id,
+        job_id=job_id,
+        username="assistant",
+        role="assistant",
+        content=reply,
+        created_at=now2,
+    )
+
+    return ChatResponse(
+        message_id=asst_msg_id,
+        content=reply,
+        created_at=now2,
+    )
+
+
+@app.get("/api/projects/{job_id}/chat/history")
+def get_chat_history(
+    job_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    """
+    Retrieve the chat history for a project.
+
+    Returns messages oldest-first so the UI can render the conversation
+    in chronological order.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    rows = db.get_chat_history(job_id, limit=limit)
+    return {
+        "job_id": job_id,
+        "messages": rows,
+        "count": len(rows),
+    }
+
+
+@app.delete("/api/projects/{job_id}/chat")
+def clear_chat_history(job_id: str):
+    """
+    Clear all chat messages for a project.
+
+    Useful for resetting context when starting a new review cycle.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    deleted = db.clear_chat_history(job_id)
+    return {"job_id": job_id, "deleted_count": deleted}
 
 
 # ---------------------------------------------------------------------------
