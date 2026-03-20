@@ -348,19 +348,124 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [1.8.2] — 2026-03-20
 
 ### Added
-- PRD.md — full product requirements document with pipeline architecture, API surface,
-  data model, success metrics, security architecture, and version roadmap (v0.1.0–v1.0.0)
-- DESIGN.md — complete design document covering all 5 phases, pattern grouping,
-  variation tiers, structural classification, strategy document format, human gate,
-  project config, and UI design
-- SECURITY.md — security policy covering input validation, infrastructure, generated
-  output, and API security headers
-- USER_GUIDE.md — complete user guide covering setup, project config reference,
-  analysis phases, UI views, operating modes, API reference, troubleshooting, glossary
-- Sample project config (`firstbank_migration.project.yaml`) for the 50-mapping
-  FirstBank test project
-- UI wireframes: dashboard (01), pattern groups (02), dependency graph (03)
-- Project baseline: LICENSE (CC BY-NC 4.0), .gitignore, CHANGELOG.md, .env.example
+- **Programme metrics bar** on the landing page — five live KPIs drawn from
+  `GET /api/stats`: total projects, total mappings, average scope reduction %
+  (the headline ROI number), awaiting-review count (with pulse indicator),
+  and approved strategy count.
+- **ZIP drag-and-drop upload** on the landing page (Path A) — drop a `.zip` of
+  Informatica XML files; the tool auto-configures and starts analysis with no
+  YAML needed. Calls existing `POST /api/projects/zip`.
+- **Job cards** replace the plain job list — status badge (colour-coded),
+  time-ago label, and a primary CTA. Awaiting-review jobs float to the top
+  with an amber "Review now →" button.
+- **Empty-state guide** on the landing page — shown when no analyses exist;
+  3-step quick start (Create YAML → Run analysis → Review & export).
+  Disappears once the first job completes.
+- **YAML example with Copy button** — collapsible inline on the landing page;
+  one click copies a ready-to-use project config to clipboard.
+- **Pattern Groups search box** — live text filter on the left sidebar;
+  filters by `ai_name` or `group_name` as you type.
+- **Confidence filter pills** — ALL / HIGH / MEDIUM / LOW filter buttons in
+  the Pattern Groups sidebar; shows match count (`12 of 40`).
+- **"Why this confidence?" section** in group detail — data-driven bullet
+  reasons (member count, mixed variation tiers, risk flag count, LOW-confidence
+  members within group); no AI call, derived from existing member data.
+- **T-shirt sizing** replaces raw effort hours in the Dashboard groups table —
+  S / M / L / XL badges with hover tooltip showing dev-day ranges. Sums
+  `calibrated_effort_hours` (falling back to `estimated_effort_hours`) per group.
+- **Re-open approved strategy** — "Re-open for amendment" button on the Review
+  Gate. Reverts status to `AWAITING_REVIEW`; original approval event preserved
+  in the audit trail. Tech Lead provides name and reason.
+- **`GET /api/stats`** — programme-level aggregate: total projects, total
+  mappings, total pattern groups, avg scope reduction %, awaiting-review count,
+  approved count. Powers the landing page metrics bar.
+- **`POST /api/projects/{id}/reopen`** — re-opens an APPROVED job to
+  `AWAITING_REVIEW`. Appends a `review:reopened` audit event with reviewer name
+  and reason. Only APPROVED jobs can be re-opened.
+- **`ReopenRequest`** schema added to `models/schemas.py`.
+- **`Orchestrator.reopen_job()`** method with full audit trail append.
+
+### Changed
+- Landing page completely rebuilt: two-column layout (start analysis / recent
+  jobs), ZIP as the primary entry point, YAML path as advanced option.
+- Version badge updated to `v1.8.2` in frontend header.
+
+---
+
+## [1.8.1] — 2026-03-20
+
+### Fixed
+- Chat history fetch used wrong URL (`/chat` instead of `/chat/history`).
+- Chat clear used `POST /chat/clear` instead of `DELETE /chat`.
+- Chat response read `resp.reply || resp.message` instead of `resp.content`
+  (the actual field returned by `ChatResponse`).
+
+### Added
+- **AI data now visible in UI:**
+  - Pattern group sidebar and Dashboard table use `ai_name` (human label from
+    Group Namer agent) instead of raw `group_name`; machine ID shown as subtitle.
+  - `ai_description` from Group Namer displayed in group detail header.
+  - **AI Flags column** in member table — `ai_risk_flags` rendered as red mono
+    tags (up to 2 shown, overflow count for more).
+  - **Dup badge** — purple `dup` badge on mapping name when `likely_duplicate_of`
+    is set; tooltip shows the duplicate target.
+  - **AI Reviewer Brief panel** on Dashboard — collapsible, lazy-loaded from
+    `GET /api/projects/{id}/reviewer-brief`.
+  - **Anomaly Report panel** on Dashboard — collapsible, lazy-loaded from
+    `GET /api/projects/{id}/anomalies`; cards show severity badge, description,
+    and recommendation.
+- **Help / Instructions tab** — new `? Help` tab with:
+  - User Workflow flowchart (CSS/React, no lib) showing path from YAML creation
+    through Approve/Reject decision.
+  - Analysis Pipeline flowchart — 4 labelled phases (Parse, Group, AI
+    Enhancement with 7 agent nodes, Strategy + Gate).
+  - 7 reference sections: Getting Started, YAML config, Tab Guide, Override
+    Controls, AI Features, Exports, Environment Variables.
+
+---
+
+## [1.8.0] — 2026-03-20
+
+### Added
+- **7 AI Enhancement agents** wired into orchestrator Phase 3 (all non-fatal,
+  all guarded by `ANTHROPIC_API_KEY` and individual feature flags):
+  - `risk_analyst` — per-mapping `ai_risk_flags` list (HARDCODED_DATE,
+    COMPLEX_SQL, MISSING_ERROR_HANDLER, etc.)
+  - `duplicate_detector` — sets `likely_duplicate_of` on mappings with
+    near-identical logic
+  - `group_namer` — assigns `ai_name` and `ai_description` to pattern groups
+  - `effort_calibrator` — refines `calibrated_effort_hours` per mapping
+  - `anomaly_detector` — populates `job.anomaly_report` (statistical outliers)
+  - `reviewer_brief` — generates `job.reviewer_brief` (Tech Lead pre-approval
+    markdown checklist)
+  - `strategy_narrator` — generates `job.strategy_narrative` (executive summary)
+- **Team Chat** (`POST/GET/DELETE /api/projects/{id}/chat`) — multi-turn AI
+  assistant with full project strategy injected as system prompt. 20-turn
+  history window. Role-aware via `X-Username` / `X-Role` headers.
+  `GET /api/projects/{id}/chat/history` — paginated history (default 50 msgs).
+  `DELETE /api/projects/{id}/chat` — clears all messages for a job.
+- **`GET /api/projects/{id}/anomalies`** — returns the anomaly report.
+- **`GET /api/projects/{id}/reviewer-brief`** — returns the reviewer brief.
+- **Dark "dev" theme** throughout the React SPA — slate-900/sky-400 palette,
+  JetBrains Mono, dot-grid background, card glow hover effect, gradient
+  progress bar (`from-sky-500 to-indigo-500`), cyberpunk STAGE_COLORS.
+- **Strategy narrative in PDF** — new "Strategic Overview" subsection.
+- **Anomaly table in PDF** (Tech Lead Detail section, top 10).
+- **Reviewer Brief appendix in PDF** — new page after Section 3 when present.
+- **18 new unit tests** in `tests/unit/test_ai_agents_v18.py` covering all 7
+  agents and team chat (177 total, all passing).
+- **10 new API tests** in `tests/api/test_chat_endpoints.py`.
+
+### Changed
+- `job.reviewer_brief`, `job.strategy_narrative`, `job.anomaly_report` added
+  to `_STATE_FIELDS` for DB persistence round-trips.
+- `submit_review()` now coerces `str` decision to `ReviewDecision` enum
+  (makes API more forgiving for string callers).
+- Version bumped to `1.8.0`.
+
+---
+
+## [Unreleased]

@@ -279,6 +279,26 @@ GET /api/projects              → list of all jobs (most recent first)
 GET /api/projects?limit=20&offset=40   → paginated
 GET /api/projects/{id}         → single job summary
 GET /api/audit                 → full audit trail across all jobs
+
+GET /api/stats                 → programme-level aggregate metrics:
+                                 total_projects, total_mappings,
+                                 avg_scope_reduction, awaiting_review,
+                                 approved, total_pattern_groups
+                                 (powers the landing page metrics bar)
+
+GET /api/projects/{id}/anomalies      → AI-detected anomaly report (list of dicts)
+GET /api/projects/{id}/reviewer-brief → AI-generated Tech Lead checklist (markdown str)
+
+POST /api/projects/{id}/chat          → send a message to the project AI assistant
+                                        body: { message, sender }
+                                        returns: { message_id, content, created_at }
+GET  /api/projects/{id}/chat/history  → paginated chat history (oldest-first)
+                                        query: limit (1–200, default 50)
+DELETE /api/projects/{id}/chat        → clear all chat messages for a job
+
+POST /api/projects/{id}/reopen        → re-open an APPROVED job to AWAITING_REVIEW
+                                        body: { reviewer_name, reason }
+                                        appends audit event; only APPROVED jobs
 ```
 
 ---
@@ -308,3 +328,36 @@ verify authenticity using `WEBHOOK_SECRET`.
 | **Confidence HIGH** | Grouping is reliable; Tier 1 variation; no hard-coded surprises. Safe to proceed with template approach. |
 | **Confidence MEDIUM** | Some expression complexity or Tier 2 variation. Recommend tech lead review before templating. |
 | **Confidence LOW** | High expression complexity, SQL overrides, or hard-coded values. Treat with caution; may need individualize. |
+
+---
+
+## AI Enhancement Agents (v1.8)
+
+Seven agents run in Phase 3 of the pipeline. All are **non-fatal** — a failed
+agent is logged and skipped; the pipeline continues. All require
+`ANTHROPIC_API_KEY` to be set and can be individually toggled via settings flags.
+
+| Agent | Setting flag | Output field | What it does |
+|---|---|---|---|
+| `risk_analyst` | `AI_RISK_ANALYSIS` | `MappingParseResult.ai_risk_flags` | Scans each mapping for risk patterns (HARDCODED_DATE, COMPLEX_SQL, MISSING_ERROR_HANDLER, PARAMETER_OVERRIDE, etc.) |
+| `duplicate_detector` | `DETECT_DUPLICATES` | `MappingParseResult.likely_duplicate_of` | Identifies mappings with near-identical logic; sets the name of the likely original |
+| `group_namer` | `NAME_GROUPS` | `PatternGroup.ai_name`, `.ai_description` | Assigns a human-readable name and one-line description to each pattern group |
+| `effort_calibrator` | `CALIBRATE_EFFORT` | `GroupMember.calibrated_effort_hours` | Refines the base effort estimate based on actual transformation complexity |
+| `anomaly_detector` | `DETECT_ANOMALIES` | `AnalysisJob.anomaly_report` | Identifies statistical outliers: unusually large groups, outlier effort, unusual spines |
+| `reviewer_brief` | `GENERATE_REVIEWER_BRIEF` | `AnalysisJob.reviewer_brief` | Generates a markdown checklist for the Tech Lead: weak-confidence groups, high-risk unique mappings, top risk types |
+| `strategy_narrator` | `GENERATE_STRATEGY_NARRATIVE` | `AnalysisJob.strategy_narrative` | Writes an executive summary paragraph for the PDF report |
+
+### Team Chat
+
+When `CHAT_ENABLED=true` and `ANTHROPIC_API_KEY` is set, each project gets a
+persistent multi-turn AI assistant. The full project strategy is injected as the
+system prompt on every turn — Claude has complete context of all pattern groups,
+members, risk flags, anomalies, and effort estimates.
+
+The last 20 turns of conversation are included as context (configurable via
+`CHAT_HISTORY_LIMIT`). Responses are grounded in project data; the model is
+instructed to say "I don't have that information" rather than guess.
+
+Chat is not RAG / vector search — the full strategy fits comfortably within
+Claude's context window for projects up to ~2,000 mappings. No embedding
+pipeline, no vector database, no index required.

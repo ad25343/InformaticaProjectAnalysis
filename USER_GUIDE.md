@@ -1,7 +1,7 @@
 # InformaticaProjectAnalysis — User Guide
 
-**Version:** 1.0.0
-**Last Updated:** 2026-03-19
+**Version:** 1.8.2
+**Last Updated:** 2026-03-20
 
 ---
 
@@ -362,6 +362,126 @@ the right.
 
 Execution stages are highlighted so you can see which mappings run in parallel and where
 serialization is required.
+
+---
+
+### AI Chat Tab
+
+The **💬 AI Chat** tab provides a multi-turn conversation with an AI assistant
+that has complete knowledge of the current analysis job.
+
+**What it knows:** All pattern groups (with members, confidence, assignees, risk
+flags), unique mappings, anomaly report, reviewer brief, and strategy narrative.
+
+**What to ask:**
+- "Which mappings are HIGH complexity and unassigned?"
+- "What are the biggest risks in the ETL Staging group?"
+- "Summarise the duplicate mappings found."
+- "How many dev-days would the unassigned work take?"
+
+**Setup:** Enter your name in the name field (persisted in browser localStorage).
+Messages are stored per-job; history is included in chat context (last 20 turns).
+
+**To clear history:** Click "Clear history" — this resets the conversation
+context so the AI starts fresh on your next message.
+
+**Requirements:** `ANTHROPIC_API_KEY` must be set in the server environment and
+`CHAT_ENABLED=true` (the default). If chat is disabled the tab returns a 503.
+
+---
+
+### Help Tab
+
+The **? Help** tab contains this tool's user guide as an in-app reference,
+including:
+- A **User Workflow** flowchart showing the end-to-end process
+- An **Analysis Pipeline** flowchart showing all 4 phases and 7 AI agents
+- Getting Started steps, YAML config reference, tab guide, override controls,
+  AI feature descriptions, export formats, and environment variables
+
+---
+
+### Pattern Groups — Search and Filter (v1.8.2)
+
+The left sidebar now supports:
+- **Search box** — type to filter groups by name in real time
+- **Confidence filter pills** — ALL / HIGH / MEDIUM / LOW; shows match count
+
+The group detail panel now includes a **"Why this confidence?"** section
+explaining the confidence verdict with data-driven bullet reasons:
+- Member count (small groups → less certain)
+- Mixed variation tiers (Tier 1 + Tier 3 in same group → inconsistent)
+- Risk flag count on members
+- LOW-confidence members within a nominally higher-confidence group
+
+---
+
+### Re-opening an Approved Strategy (v1.8.2)
+
+If a Tech Lead approves and subsequently spots an error, they can click
+**"Re-open for amendment"** on the Review Gate. This:
+
+1. Reverts the job status to **AWAITING_REVIEW**
+2. Re-activates all override controls (Confirm / Individualize / Move)
+3. Appends a `review:reopened` event to the audit trail (who, when, why)
+4. Preserves the original approval record — the audit trail shows both events
+
+After making adjustments, the Tech Lead submits a new approval. Both approval
+events appear in the audit log.
+
+**Note:** Re-open is only available on APPROVED jobs. REJECTED jobs require a
+fresh analysis run.
+
+---
+
+### Landing Page — Metrics Bar (v1.8.2)
+
+When previous analyses exist, the landing page shows five programme-level KPIs:
+
+| Metric | Description |
+|---|---|
+| **Projects Analyzed** | Total jobs in the database (all statuses) |
+| **Total Mappings** | Sum of mappings across all approved/awaiting-review jobs |
+| **Avg Scope Reduction** | Mean scope reduction % — the headline ROI number |
+| **Awaiting Review** | Jobs pending Tech Lead approval (pulses when non-zero) |
+| **Approved Strategies** | Jobs with approved status — completed deliverables |
+
+---
+
+### AI Enhancement Features (v1.8.0)
+
+Seven AI agents run automatically in Phase 3 when `ANTHROPIC_API_KEY` is set.
+All are non-fatal — the pipeline continues if any agent fails.
+
+**Risk flags** appear as red mono tags in the Pattern Groups member table. Each
+flag is a category prefix (e.g., `HARDCODED_DATE`, `COMPLEX_SQL`); hover for
+the full description.
+
+**Duplicate detection** adds a purple `dup` badge on the mapping name. Hover to
+see which mapping it likely duplicates. Flagged mappings are candidates for
+removal before conversion begins.
+
+**AI group names** replace machine-generated IDs (`GRP-004` → `Daily Sales
+Extract`). The original ID is shown as a subtitle in mono text. The AI
+description appears in the group detail header.
+
+**T-shirt sizing** (S / M / L / XL) replaces raw effort hour numbers in the
+Dashboard groups table. Hover the badge to see the dev-day range.
+
+| Size | Effort | Dev-days |
+|---|---|---|
+| S | < 16h | < 2 days |
+| M | 16–40h | 2–5 days |
+| L | 40–80h | 1–2 weeks |
+| XL | > 80h | needs scoping |
+
+These are **indicative, not commitments**. They are useful for capacity planning
+and stakeholder conversations, not sprint estimation.
+
+**Reviewer Brief and Anomaly Report** are accessible in the Dashboard as
+collapsible panels (click to load lazily). The reviewer brief is a numbered
+checklist of what the Tech Lead should scrutinise before approving. The anomaly
+report lists statistical outliers with severity badges and recommendations.
 
 ---
 
