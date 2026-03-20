@@ -1294,6 +1294,53 @@
       );
     }
 
+    // ─── Flowchart primitives ────────────────────────────────
+    function FlowNode({ label, sub, color = "sky", shape = "box", small = false }) {
+      const colors = {
+        sky:    "bg-sky-900/40 border-sky-600 text-sky-300",
+        indigo: "bg-indigo-900/40 border-indigo-600 text-indigo-300",
+        green:  "bg-green-900/40 border-green-600 text-green-300",
+        amber:  "bg-amber-900/40 border-amber-600 text-amber-300",
+        red:    "bg-red-900/40 border-red-600 text-red-300",
+        slate:  "bg-slate-700/60 border-slate-500 text-slate-300",
+        purple: "bg-purple-900/40 border-purple-600 text-purple-300",
+      };
+      const base = `border ${colors[color]} flex flex-col items-center justify-center text-center px-3 py-2 ${small ? "text-xs" : "text-sm font-medium"}`;
+      const radius = shape === "diamond" ? "rotate-45 w-20 h-20" : shape === "pill" ? "rounded-full px-4 py-1.5" : "rounded-lg";
+      if (shape === "diamond") {
+        return (
+          <div className="flex items-center justify-center w-24 h-24">
+            <div className={`${base} ${radius} w-full h-full`}>
+              <span className="-rotate-45 text-xs leading-tight">{label}</span>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <div className={`${base} ${radius} min-w-[100px]`}>
+          <span>{label}</span>
+          {sub && <span className="text-xs opacity-60 mt-0.5">{sub}</span>}
+        </div>
+      );
+    }
+    const FlowArrow = ({ label, dir = "down" }) => (
+      <div className={`flex ${dir === "right" ? "items-center gap-1" : "flex-col items-center"} flex-shrink-0`}>
+        {dir === "down" ? (
+          <>
+            <div className="w-px h-5 bg-slate-600" />
+            {label && <span className="text-xs text-slate-500 mb-0.5">{label}</span>}
+            <div className="text-slate-500 leading-none">▼</div>
+          </>
+        ) : (
+          <>
+            <div className="h-px w-5 bg-slate-600" />
+            {label && <span className="text-xs text-slate-500">{label}</span>}
+            <div className="text-slate-500 leading-none">▶</div>
+          </>
+        )}
+      </div>
+    );
+
     // ─── Help / Instructions View ───────────────────────────
     function HelpView() {
       const sections = [
@@ -1410,6 +1457,118 @@ LOG_LEVEL=INFO`
           <div className="mb-8">
             <h2 className="text-2xl font-bold text-sky-400 mb-2">User Guide</h2>
             <p className="text-slate-400">InformaticaProjectAnalysis v1.8 · Pre-conversion analysis for Informatica → cloud-native migration</p>
+          </div>
+
+          {/* ── Flowchart 1: User Workflow ── */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 mb-6">
+            <h3 className="text-base font-semibold text-slate-100 mb-5 flex items-center gap-2">
+              <span>🧭</span> User Workflow
+            </h3>
+            <div className="flex items-center gap-2 flex-wrap justify-center">
+              <FlowNode label="Create YAML" sub="project config" color="slate" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Enter path" sub="home screen" color="sky" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Run Analysis" sub="click Analyze" color="sky" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Watch Progress" sub="SSE stream" color="slate" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Review Dashboard" sub="KPIs + charts" color="indigo" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Inspect Groups" sub="risk flags, dups" color="indigo" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Check Graph" sub="exec order" color="indigo" />
+              <FlowArrow dir="right" />
+              <FlowNode label="AI Chat" sub="ask questions" color="purple" />
+            </div>
+            <div className="flex justify-center mt-4">
+              <div className="flex items-center gap-2">
+                <div className="w-24 text-center text-xs text-slate-500">↑ from Inspect Groups</div>
+                <div className="flex flex-col items-center gap-2 mt-2">
+                  <div className="flex items-center gap-4">
+                    <div className="flex flex-col items-center">
+                      <FlowArrow dir="down" label="Approve" />
+                      <FlowNode label="Download" sub="PDF / Excel / JSON" color="green" />
+                    </div>
+                    <div className="flex flex-col items-center">
+                      <FlowArrow dir="down" label="Reject" />
+                      <FlowNode label="Re-run" sub="with notes" color="red" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 text-center mt-4">
+              The Review Gate on the Dashboard is the approval checkpoint — only a Tech Lead can approve. All exports unlock after approval.
+            </p>
+          </div>
+
+          {/* ── Flowchart 2: System Pipeline ── */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 mb-6">
+            <h3 className="text-base font-semibold text-slate-100 mb-5 flex items-center gap-2">
+              <span>⚙️</span> Analysis Pipeline (what runs when you click Analyze)
+            </h3>
+            {/* Phase 1 */}
+            <div className="mb-4">
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 1 — Parse</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <FlowNode label="Informatica XMLs" sub=".xml files" color="slate" />
+                <FlowArrow dir="right" />
+                <FlowNode label="Source Resolver" sub="folder / git / zip" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="XML Parser" sub="ThreadPoolExecutor" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="MappingParseResult" sub="spine, ports, SQL, effort" color="indigo" small />
+              </div>
+            </div>
+            {/* Phase 2 */}
+            <div className="mb-4">
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 2 — Group</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <FlowNode label="MappingParseResult[]" color="indigo" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="Spine Extractor" sub="transformation sequence" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="Pattern Grouper" sub="spine similarity" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="Dependency Graph" sub="stage ordering" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="PatternGroup[]" sub="+ UniqueMappings" color="indigo" small />
+              </div>
+            </div>
+            {/* Phase 3 — AI */}
+            <div className="mb-4">
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 3 — AI Enhancement (parallel agents)</p>
+              <div className="flex gap-2 flex-wrap justify-center">
+                {[
+                  { label: "Risk Analyst", sub: "ai_risk_flags", color: "red" },
+                  { label: "Dup Detector", sub: "likely_duplicate_of", color: "purple" },
+                  { label: "Group Namer", sub: "ai_name + description", color: "sky" },
+                  { label: "Effort Calibrator", sub: "calibrated_effort_hours", color: "amber" },
+                  { label: "Anomaly Detector", sub: "anomaly_report", color: "amber" },
+                  { label: "Reviewer Brief", sub: "reviewer_brief", color: "indigo" },
+                  { label: "Strategy Narrator", sub: "strategy_narrative", color: "indigo" },
+                ].map((n, i) => (
+                  <FlowNode key={i} label={n.label} sub={n.sub} color={n.color} small />
+                ))}
+              </div>
+            </div>
+            {/* Phase 4 */}
+            <div>
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 4 — Strategy + Gate</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <FlowNode label="StrategyDocument" sub="JSON assembled" color="indigo" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="SQLite persist" sub="full job state" color="slate" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="AWAITING_REVIEW" sub="Tech Lead gate" color="amber" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="APPROVED" sub="exports unlocked" color="green" small />
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 text-center mt-5">
+              All AI agents are non-fatal — if an agent fails the pipeline continues. Requires <code className="bg-slate-900 px-1 rounded">ANTHROPIC_API_KEY</code> in environment.
+            </p>
           </div>
 
           <div className="space-y-6">
