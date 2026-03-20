@@ -85,6 +85,22 @@ def _persist(job: AnalysisJob) -> None:
     )
 
 
+def _push_notification(event: str, job_id: str, title: str, body: str) -> None:
+    """Persist an in-app notification to the database (non-fatal)."""
+    try:
+        import uuid as _uuid
+        db.insert_notification(
+            notif_id=str(_uuid.uuid4()),
+            event=event,
+            job_id=job_id,
+            title=title,
+            body=body,
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+    except Exception as exc:
+        logger.warning("Failed to persist notification (%s): %s", event, exc)
+
+
 def _notify_sync(event: str, payload: dict) -> None:
     """Fire webhook notification synchronously (safe to call from thread)."""
     if not settings.webhook_url:
@@ -168,6 +184,11 @@ class AnalysisOrchestrator:
             job = self.get_job(job_id)
             _emit(3, "complete", "Analysis complete", 100)
             _notify_sync("analysis_complete", {"job_id": job_id, "project_name": job.project_name if job else ""})
+            _push_notification(
+                "analysis_complete", job_id,
+                f"Analysis ready — {job.project_name if job else job_id}",
+                "Analysis complete. Strategy is awaiting your review.",
+            )
         except Exception as exc:
             q.put_nowait({"error": str(exc), "phase": -1, "step": "error", "message": str(exc), "pct": 0})
             _notify_sync("analysis_failed", {"job_id": job_id, "error": str(exc)})
@@ -731,6 +752,11 @@ class AnalysisOrchestrator:
                     "notes": notes,
                 }
             _notify_sync("review_approved", {"job_id": job_id, "reviewer": reviewer_name})
+            _push_notification(
+                "review_approved", job_id,
+                f"Strategy approved — {job.project_name}",
+                f"Approved by {reviewer_name}. Ready to export.",
+            )
         else:
             job.status = AnalysisStatus.REJECTED
             _notify_sync("review_rejected", {"job_id": job_id, "reviewer": reviewer_name})
@@ -777,6 +803,11 @@ class AnalysisOrchestrator:
             "details": {"reason": reason},
         })
 
+        _push_notification(
+            "review_reopened", job_id,
+            f"Strategy re-opened — {job.project_name}",
+            f"Re-opened by {reviewer_name}. {('Reason: ' + reason) if reason else 'Awaiting amendment.'}",
+        )
         _persist(job)
         logger.info(
             "Job %s re-opened by %s (reason: %s)", job_id, reviewer_name, reason or "none"

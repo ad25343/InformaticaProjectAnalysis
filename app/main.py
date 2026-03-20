@@ -969,6 +969,16 @@ def get_programme_stats():
 
 
 # ---------------------------------------------------------------------------
+# In-app notifications
+# ---------------------------------------------------------------------------
+
+@app.get("/api/notifications")
+def get_notifications(limit: int = Query(default=20, ge=1, le=100)):
+    """Return the most recent in-app notifications, newest first."""
+    return db.get_notifications(limit=limit)
+
+
+# ---------------------------------------------------------------------------
 # System status & demo
 # ---------------------------------------------------------------------------
 

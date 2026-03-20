@@ -138,6 +138,17 @@ def init_db() -> None:
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_job_id ON chat_messages(job_id, created_at)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS notifications (
+                notif_id   TEXT PRIMARY KEY,
+                event      TEXT NOT NULL,
+                job_id     TEXT NOT NULL,
+                title      TEXT NOT NULL,
+                body       TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_notif_created ON notifications(created_at DESC)")
     logger.info("Database initialized at %s", _DB_PATH)
 
 
@@ -312,3 +323,32 @@ def clear_chat_history(job_id: str) -> int:
             "DELETE FROM chat_messages WHERE job_id = ?", (job_id,)
         )
         return cursor.rowcount
+
+
+# ---------------------------------------------------------------------------
+# Notifications
+# ---------------------------------------------------------------------------
+
+def insert_notification(notif_id: str, event: str, job_id: str,
+                        title: str, body: str, created_at: str) -> None:
+    """Persist a new notification."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT OR IGNORE INTO notifications
+               (notif_id, event, job_id, title, body, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (notif_id, event, job_id, title, body, created_at),
+        )
+
+
+def get_notifications(limit: int = 20) -> list[dict]:
+    """Return the most recent notifications, newest first."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT notif_id, event, job_id, title, body, created_at
+               FROM notifications
+               ORDER BY created_at DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
