@@ -387,7 +387,12 @@
               <tbody>
                 {(groups || []).map((g, i) => (
                   <tr key={i} className="border-b border-slate-700 hover:bg-slate-700/50">
-                    <td className="py-2.5 font-medium text-slate-100">{g.group_name}</td>
+                    <td className="py-2.5 font-medium text-slate-100">
+                      <span title={g.ai_description || g.group_name}>{g.ai_name || g.group_name}</span>
+                      {g.ai_name && g.ai_name !== g.group_name && (
+                        <span className="block text-xs text-slate-500 font-normal font-mono">{g.group_name}</span>
+                      )}
+                    </td>
                     <td className="py-2.5 text-slate-400 font-mono text-xs">{g.spine}</td>
                     <td className="py-2.5 text-center text-slate-300">{g.member_count}</td>
                     <td className="py-2.5 text-center"><ConfBadge level={g.overall_confidence || "MEDIUM"} /></td>
@@ -398,8 +403,112 @@
             </table>
           </div>
 
+          {/* AI Reviewer Brief + Anomalies (fetched lazily) */}
+          <AIInsightPanels jobId={jobId || strategy.analysis_job_id} />
+
           {/* Review gate */}
           <ReviewGate jobId={jobId || strategy.analysis_job_id} jobStatus={jobStatus} onReviewSubmitted={onReviewSubmitted} />
+        </div>
+      );
+    }
+
+    // ─── AI Insight Panels (Reviewer Brief + Anomaly) ────────
+    function AIInsightPanels({ jobId }) {
+      const [brief, setBrief] = useState(null);
+      const [anomalies, setAnomalies] = useState(null);
+      const [loadedBrief, setLoadedBrief] = useState(false);
+      const [loadedAnomalies, setLoadedAnomalies] = useState(false);
+      const [showBrief, setShowBrief] = useState(false);
+      const [showAnomalies, setShowAnomalies] = useState(false);
+
+      const loadBrief = async () => {
+        if (loadedBrief) { setShowBrief(s => !s); return; }
+        try {
+          const data = await fetchJSON(`/projects/${jobId}/reviewer-brief`);
+          setBrief(data.brief || data.reviewer_brief || "");
+          setLoadedBrief(true);
+          setShowBrief(true);
+        } catch (_) { setBrief("Not available."); setLoadedBrief(true); setShowBrief(true); }
+      };
+
+      const loadAnomalies = async () => {
+        if (loadedAnomalies) { setShowAnomalies(s => !s); return; }
+        try {
+          const data = await fetchJSON(`/projects/${jobId}/anomalies`);
+          setAnomalies(data.anomalies || data || []);
+          setLoadedAnomalies(true);
+          setShowAnomalies(true);
+        } catch (_) { setAnomalies([]); setLoadedAnomalies(true); setShowAnomalies(true); }
+      };
+
+      return (
+        <div className="grid grid-cols-2 gap-4 mb-6">
+          {/* Reviewer Brief */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700">
+            <button
+              onClick={loadBrief}
+              className="w-full flex items-center justify-between px-5 py-3 text-left">
+              <div>
+                <h3 className="text-sm font-medium text-slate-300">AI Reviewer Brief</h3>
+                <p className="text-xs text-slate-500">Tech Lead pre-approval checklist</p>
+              </div>
+              <span className="text-slate-500 text-lg">{showBrief ? "▲" : "▼"}</span>
+            </button>
+            {showBrief && (
+              <div className="px-5 pb-4 border-t border-slate-700">
+                {brief ? (
+                  <div className="mt-3 text-sm text-slate-300 whitespace-pre-wrap font-mono text-xs leading-relaxed bg-slate-900 rounded p-3 border border-slate-700 max-h-72 overflow-y-auto">
+                    {brief}
+                  </div>
+                ) : (
+                  <div className="mt-3 flex justify-center">
+                    <span className="spinner inline-block w-4 h-4 border-2 border-slate-600 border-t-sky-400 rounded-full" />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Anomaly Report */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700">
+            <button
+              onClick={loadAnomalies}
+              className="w-full flex items-center justify-between px-5 py-3 text-left">
+              <div>
+                <h3 className="text-sm font-medium text-slate-300">Anomaly Report</h3>
+                <p className="text-xs text-slate-500">AI-detected statistical outliers</p>
+              </div>
+              <span className="text-slate-500 text-lg">{showAnomalies ? "▲" : "▼"}</span>
+            </button>
+            {showAnomalies && (
+              <div className="px-5 pb-4 border-t border-slate-700 mt-0">
+                {anomalies === null ? (
+                  <div className="mt-3 flex justify-center">
+                    <span className="spinner inline-block w-4 h-4 border-2 border-slate-600 border-t-sky-400 rounded-full" />
+                  </div>
+                ) : anomalies.length === 0 ? (
+                  <p className="mt-3 text-xs text-slate-500">No anomalies detected.</p>
+                ) : (
+                  <div className="mt-3 space-y-2 max-h-72 overflow-y-auto">
+                    {anomalies.map((a, i) => (
+                      <div key={i} className="bg-slate-900 rounded border border-slate-700 px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className={`px-1.5 py-0.5 rounded font-medium ${
+                            a.severity === "HIGH" ? "bg-red-900/30 text-red-400 border border-red-700" :
+                            a.severity === "MEDIUM" ? "bg-amber-900/30 text-amber-400 border border-amber-700" :
+                            "bg-slate-700 text-slate-400 border border-slate-600"
+                          }`}>{a.severity || "INFO"}</span>
+                          <span className="font-mono text-slate-300">{a.mapping_name || a.group_id || a.type}</span>
+                        </div>
+                        <p className="text-slate-400">{a.description}</p>
+                        {a.recommendation && <p className="text-sky-400 mt-1">→ {a.recommendation}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       );
     }
@@ -552,7 +661,7 @@
                   className={`w-full text-left px-3 py-2.5 rounded-md mb-1 transition-colors ${
                     selectedIdx === i ? "bg-sky-900/30 border border-sky-700" : "hover:bg-slate-700 border border-transparent"}`}>
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-slate-100 truncate">{gr.group_name}</span>
+                    <span className="text-sm font-medium text-slate-100 truncate">{gr.ai_name || gr.group_name}</span>
                     <span className={`text-xs px-1.5 py-0.5 rounded ${confStyles[gr.overall_confidence || "MEDIUM"]}`}>{gr.member_count || (gr.members || []).length}</span>
                   </div>
                   <div className="text-xs text-slate-500 font-mono truncate mt-1">{gr.spine_signature || gr.spine}</div>
@@ -564,10 +673,16 @@
           {/* Right panel */}
           <div className="flex-1 overflow-y-auto p-6">
             <div className="mb-6">
-              <div className="flex items-center gap-3 mb-2">
-                <h2 className="text-lg font-semibold text-slate-100">{g.group_name}</h2>
+              <div className="flex items-center gap-3 mb-1">
+                <h2 className="text-lg font-semibold text-slate-100">{g.ai_name || g.group_name}</h2>
                 <ConfBadge level={g.overall_confidence || "MEDIUM"} />
               </div>
+              {g.ai_name && g.ai_name !== g.group_name && (
+                <p className="text-xs text-slate-500 font-mono mb-1">{g.group_name}</p>
+              )}
+              {g.ai_description && (
+                <p className="text-sm text-sky-300/80 mb-2">{g.ai_description}</p>
+              )}
               <p className="text-sm text-slate-400">{(g.members || []).length} mappings in this group</p>
             </div>
 
@@ -591,6 +706,7 @@
                       <th className="pb-2 font-medium">Mapping</th>
                       <th className="pb-2 font-medium text-center">Tier</th>
                       <th className="pb-2 font-medium text-center">Confidence</th>
+                      <th className="pb-2 font-medium">AI Flags</th>
                       <th className="pb-2 font-medium text-center">Status</th>
                       <th className="pb-2 font-medium text-right">Actions</th>
                     </tr>
@@ -598,13 +714,30 @@
                   <tbody>
                     {g.members.map((m, i) => (
                       <tr key={i} className="border-b border-slate-700 hover:bg-slate-700/50">
-                        <td className="py-2 font-mono text-xs text-slate-100">{m.mapping_name}</td>
+                        <td className="py-2 font-mono text-xs text-slate-100">
+                          {m.mapping_name}
+                          {m.likely_duplicate_of && (
+                            <span className="ml-1.5 px-1 py-0.5 text-xs bg-purple-900/30 text-purple-400 border border-purple-700 rounded"
+                              title={`Likely duplicate of: ${m.likely_duplicate_of}`}>dup</span>
+                          )}
+                        </td>
                         <td className="py-2 text-center">
                           <span className={`text-xs px-1.5 py-0.5 rounded ${tierStyles[m.variation_tier] || ""}`}>
                             Tier {m.variation_tier}
                           </span>
                         </td>
                         <td className="py-2 text-center"><ConfBadge level={m.confidence} /></td>
+                        <td className="py-2">
+                          <div className="flex flex-wrap gap-1">
+                            {(m.ai_risk_flags || []).slice(0, 2).map((f, fi) => (
+                              <span key={fi} className="px-1 py-0.5 text-xs bg-red-900/20 text-red-400 border border-red-800 rounded font-mono"
+                                title={f}>{f.split(":")[0]}</span>
+                            ))}
+                            {(m.ai_risk_flags || []).length > 2 && (
+                              <span className="text-xs text-slate-500" title={(m.ai_risk_flags || []).join(", ")}>+{(m.ai_risk_flags || []).length - 2}</span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2 text-center">
                           {m.override ? (
                             <span className="text-xs px-1.5 py-0.5 bg-green-900/20 text-green-400 rounded border border-green-700">{m.override}</span>
@@ -1045,7 +1178,7 @@
       const loadHistory = useCallback(async () => {
         if (!jobId) return;
         try {
-          const data = await fetchJSON(`/projects/${jobId}/chat`);
+          const data = await fetchJSON(`/projects/${jobId}/chat/history`);
           setMessages(data.messages || []);
         } catch (e) {
           setError(e.message);
@@ -1068,7 +1201,7 @@
         try {
           const resp = await postJSON(`/projects/${jobId}/chat`, { message: text, sender: username });
           setTyping(false);
-          setMessages(prev => [...prev, { role: "assistant", content: resp.reply || resp.message || "" }]);
+          setMessages(prev => [...prev, { role: "assistant", content: resp.content || "" }]);
         } catch (e) {
           setTyping(false);
           setError(e.message);
@@ -1078,8 +1211,10 @@
       };
 
       const clearHistory = async () => {
+        if (!window.confirm("Clear all chat history for this job?")) return;
         try {
-          await postJSON(`/projects/${jobId}/chat/clear`, {});
+          const r = await fetch(`${API}/projects/${jobId}/chat`, { method: "DELETE" });
+          if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
           setMessages([]);
         } catch (e) {
           setError(e.message);
@@ -1159,6 +1294,173 @@
       );
     }
 
+    // ─── Help / Instructions View ───────────────────────────
+    function HelpView() {
+      const sections = [
+        {
+          title: "Getting Started",
+          icon: "🚀",
+          steps: [
+            { step: "1. Prepare project config", desc: "Create a YAML project config file that points at your Informatica XML export folder. See the example below." },
+            { step: "2. Enter config path", desc: "On the home screen, enter the absolute path to your .yaml file and click Analyze." },
+            { step: "3. Wait for analysis", desc: "The pipeline parses all XML mappings, groups them by transformation pattern, estimates effort, and runs AI enhancement. This typically takes 1-3 minutes." },
+            { step: "4. Review results", desc: "Navigate through the tabs: Dashboard for the overview, Pattern Groups to inspect groupings, Dependency Graph for execution order." },
+            { step: "5. Approve or reject", desc: "The Tech Lead uses the Strategy Review Gate on the Dashboard to approve. Approval unlocks the PDF report and Excel export." },
+          ]
+        },
+        {
+          title: "Project Config YAML",
+          icon: "📄",
+          code: `project:
+  name: "My Migration Project"
+  programme: "DataMigration-2026"   # optional programme grouping
+
+source:
+  type: folder
+  location: /path/to/informatica/xmls
+  include_globs:
+    - "**/*.xml"
+  exclude_globs:
+    - "**/archived/**"
+
+settings:
+  ai_risk_analysis: true
+  detect_duplicates: true
+  name_groups: true
+  calibrate_effort: true
+  detect_anomalies: true
+  generate_reviewer_brief: true
+  generate_strategy_narrative: true
+  chat_enabled: true
+
+effort:
+  hours_per_mapping_base: 4
+  complexity_multipliers:
+    LOW: 1.0
+    MEDIUM: 2.0
+    HIGH: 4.0`
+        },
+        {
+          title: "Tab Guide",
+          icon: "🗂️",
+          items: [
+            { label: "Dashboard", desc: "KPI cards, complexity/confidence charts, pattern groups table, AI Reviewer Brief, Anomaly Report, and the Review Gate." },
+            { label: "Pattern Groups", desc: "Deep-dive into each group: spine signature, all member mappings with AI risk flags, duplicate indicators, confidence per mapping, and override controls (Confirm / Individualize / Move)." },
+            { label: "Dependency Graph", desc: "Interactive vis-network graph showing mapping dependencies across execution stages. Click a node to see upstream/downstream impact and shared assets." },
+            { label: "Portfolio", desc: "Cross-project aggregate view. Requires project.programme set in your YAML. Shows totals, complexity/platform breakdown, and per-project table." },
+            { label: "💬 AI Chat", desc: "Ask free-form questions about the analysis. The AI has full context of all pattern groups, risk flags, effort estimates, and anomalies. Set your name before sending." },
+          ]
+        },
+        {
+          title: "Override Controls",
+          icon: "🔧",
+          items: [
+            { label: "Confirm", desc: "Explicitly confirm a mapping belongs in this group. Locks it in place during re-analysis." },
+            { label: "Individualize", desc: "Remove a mapping from the group. It becomes a Unique Mapping requiring individual design." },
+            { label: "Move to...", desc: "Reassign a mapping to a different pattern group." },
+            { label: "Reviewer Notes", desc: "Add freetext notes to any group. Notes persist and are included in the PDF report." },
+          ]
+        },
+        {
+          title: "AI Features (v1.8)",
+          icon: "🤖",
+          items: [
+            { label: "Risk Analysis", desc: "Each mapping is scanned for risk flags (HARDCODED_DATE, COMPLEX_SQL, MISSING_ERROR_HANDLER, etc.). Visible as red tags in the Pattern Groups member table." },
+            { label: "Duplicate Detection", desc: "Mappings with near-identical logic are flagged with a purple 'dup' badge. Reduces redundant conversion work." },
+            { label: "Group Naming", desc: "AI assigns human-readable names and descriptions to pattern groups (e.g. 'Daily Sales Extract' instead of 'GRP-004')." },
+            { label: "Effort Calibration", desc: "Base effort estimates are refined by AI based on actual transformation complexity. Feeds the Tech Lead effort summary." },
+            { label: "Anomaly Detection", desc: "Statistical outliers — unusually large/small mappings, outlier effort estimates — are surfaced in the Dashboard Anomaly panel." },
+            { label: "Reviewer Brief", desc: "Auto-generated Tech Lead checklist: weak-confidence groups, high-risk unique mappings, top risk types across the estate." },
+            { label: "Strategy Narrative", desc: "Executive summary paragraph included in the PDF report explaining the migration approach." },
+            { label: "AI Chat", desc: "Multi-turn Q&A assistant grounded in all project data. Remembers last 20 turns of conversation." },
+          ]
+        },
+        {
+          title: "Exports",
+          icon: "📥",
+          items: [
+            { label: "Strategy JSON", desc: "Full structured output including all groups, mappings, effort, dependencies, and AI annotations." },
+            { label: "Strategy Excel (.xlsx)", desc: "Multi-sheet workbook: Executive Summary, Pattern Groups, Unique Mappings, Execution Order, Assignment Sheet." },
+            { label: "PDF Report", desc: "Formatted PDF with Executive Summary section and Tech Lead Detail section including anomaly table, reviewer brief appendix, and strategy narrative." },
+          ]
+        },
+        {
+          title: "Environment Variables",
+          icon: "⚙️",
+          code: `ANTHROPIC_API_KEY=sk-ant-...   # required for AI features
+CLAUDE_MODEL=claude-3-5-haiku-20241022  # or claude-3-5-sonnet-...
+AI_RISK_ANALYSIS=true
+DETECT_DUPLICATES=true
+NAME_GROUPS=true
+CALIBRATE_EFFORT=true
+DETECT_ANOMALIES=true
+GENERATE_REVIEWER_BRIEF=true
+GENERATE_STRATEGY_NARRATIVE=true
+CHAT_ENABLED=true
+CHAT_HISTORY_LIMIT=100
+DB_PATH=./data/jobs.db
+OUTPUT_DIR=./output
+PORT=8090
+LOG_LEVEL=INFO`
+        },
+      ];
+
+      return (
+        <div className="p-6 max-w-4xl mx-auto">
+          <div className="mb-8">
+            <h2 className="text-2xl font-bold text-sky-400 mb-2">User Guide</h2>
+            <p className="text-slate-400">InformaticaProjectAnalysis v1.8 · Pre-conversion analysis for Informatica → cloud-native migration</p>
+          </div>
+
+          <div className="space-y-6">
+            {sections.map((s, si) => (
+              <div key={si} className="bg-slate-800 rounded-lg border border-slate-700">
+                <div className="px-6 py-4 border-b border-slate-700 flex items-center gap-3">
+                  <span className="text-2xl">{s.icon}</span>
+                  <h3 className="text-base font-semibold text-slate-100">{s.title}</h3>
+                </div>
+                <div className="px-6 py-4">
+                  {s.steps && (
+                    <div className="space-y-4">
+                      {s.steps.map((item, i) => (
+                        <div key={i} className="flex gap-4">
+                          <div className="flex-shrink-0 w-8 h-8 rounded-full bg-sky-900/40 border border-sky-700 flex items-center justify-center text-sky-400 text-sm font-bold">{i + 1}</div>
+                          <div>
+                            <p className="text-sm font-medium text-slate-200">{item.step.replace(/^\d+\. /, "")}</p>
+                            <p className="text-sm text-slate-400 mt-0.5">{item.desc}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {s.code && (
+                    <pre className="bg-slate-900 rounded border border-slate-700 p-4 text-xs font-mono text-green-400 overflow-x-auto leading-relaxed">{s.code}</pre>
+                  )}
+                  {s.items && (
+                    <div className="space-y-3">
+                      {s.items.map((item, i) => (
+                        <div key={i} className="flex gap-3">
+                          <span className="flex-shrink-0 mt-0.5 w-2 h-2 rounded-full bg-sky-400 mt-2" />
+                          <div>
+                            <span className="text-sm font-medium text-slate-200">{item.label}</span>
+                            <span className="text-sm text-slate-400 ml-2">— {item.desc}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-8 bg-slate-800 rounded-lg border border-sky-700/50 p-5">
+            <p className="text-xs text-slate-400 text-center">InformaticaProjectAnalysis v1.8.0 · Built with FastAPI + React 18 + Claude AI</p>
+          </div>
+        </div>
+      );
+    }
+
     // ─── Main App ───────────────────────────────────────────
     function App() {
       const [jobId, setJobId] = useState(null);
@@ -1231,7 +1533,7 @@
 
       if (!analysisReady) return <ProgressScreen progress={progress} />;
 
-      const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph", portfolio: "Portfolio", chat: "💬 AI Chat" };
+      const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph", portfolio: "Portfolio", chat: "💬 AI Chat", help: "? Help" };
 
       return (
         <div className="min-h-screen bg-slate-900">
@@ -1250,7 +1552,7 @@
               </div>
             </div>
             <div className="flex gap-6 mt-4 border-b border-slate-700 -mb-4">
-              {["dashboard", "groups", "graph", "portfolio", "chat"].map(t => (
+              {["dashboard", "groups", "graph", "portfolio", "chat", "help"].map(t => (
                 <button key={t} onClick={() => setTab(t)}
                   className={`pb-3 text-sm ${tab === t ? "font-medium text-sky-400 border-b-2 border-sky-400" : "text-slate-400 hover:text-slate-200"}`}>
                   {tabNames[t]}
@@ -1270,6 +1572,7 @@
               {tab === "graph" && <DependencyGraphView strategy={strategy} graph={graph} />}
               {tab === "portfolio" && <PortfolioView jobId={jobId} />}
               {tab === "chat" && <ChatView jobId={jobId} jobStatus={jobStatus} />}
+              {tab === "help" && <HelpView />}
             </>
           )}
         </div>
