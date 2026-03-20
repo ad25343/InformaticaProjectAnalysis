@@ -29,6 +29,7 @@ from app.backend.models.schemas import (
     GroupNoteRequest,
     OverrideRequest,
     ReconciliationResult,
+    ReopenRequest,
     ReviewRequest,
 )
 from app.backend.orchestrator import AnalysisOrchestrator
@@ -478,6 +479,27 @@ def submit_review(job_id: str, request: ReviewRequest):
     return _job_summary(job)
 
 
+@app.post("/api/projects/{job_id}/reopen")
+@limiter.limit("10/minute")
+async def reopen_job(job_id: str, body: ReopenRequest, request: Request):
+    """
+    Re-open an APPROVED job back to AWAITING_REVIEW for amendment.
+
+    Preserves the original approval in the audit trail and appends
+    a re-open event. Override controls re-activate.
+    """
+    try:
+        job = orchestrator.reopen_job(
+            job_id,
+            reviewer_name=body.reviewer_name,
+            reason=body.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _job_summary(job)
+
+
 @app.post("/api/projects/{job_id}/override")
 def submit_overrides(job_id: str, request: OverrideRequest):
     """Apply mapping overrides (confirm/move/individualize)."""
@@ -902,6 +924,48 @@ def clear_chat_history(job_id: str):
 
     deleted = db.clear_chat_history(job_id)
     return {"job_id": job_id, "deleted_count": deleted}
+
+
+@app.get("/api/stats")
+def get_programme_stats():
+    """
+    Return aggregate statistics across all analysis jobs.
+    Used by the landing page metrics bar.
+    """
+    all_jobs = orchestrator.list_jobs(limit=1000)
+    total_projects = len(all_jobs)
+    awaiting_review = sum(1 for j in all_jobs if j.get("status") == "AWAITING_REVIEW")
+    approved = sum(1 for j in all_jobs if j.get("status") == "APPROVED")
+
+    # For mapping counts and scope reduction we need to load full jobs
+    total_mappings = 0
+    scope_reductions: list[float] = []
+    total_pattern_groups = 0
+
+    for row in all_jobs:
+        job = orchestrator.get_job(row["job_id"])
+        if job is None:
+            continue
+        s = job.strategy.summary if job.strategy else None
+        if s:
+            total_mappings += s.total_mappings
+            if s.scope_reduction_pct:
+                scope_reductions.append(s.scope_reduction_pct)
+            total_pattern_groups += s.pattern_groups
+
+    avg_scope_reduction = (
+        round(sum(scope_reductions) / len(scope_reductions), 1)
+        if scope_reductions else 0.0
+    )
+
+    return {
+        "total_projects": total_projects,
+        "total_mappings": total_mappings,
+        "avg_scope_reduction": avg_scope_reduction,
+        "awaiting_review": awaiting_review,
+        "approved": approved,
+        "total_pattern_groups": total_pattern_groups,
+    }
 
 
 # ---------------------------------------------------------------------------

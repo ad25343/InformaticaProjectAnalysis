@@ -747,6 +747,42 @@ class AnalysisOrchestrator:
         logger.info("Job %s review: %s by %s", job_id, decision.value, reviewer_name)
         return job
 
+    def reopen_job(
+        self,
+        job_id: str,
+        reviewer_name: str,
+        reason: str = "",
+    ) -> AnalysisJob:
+        """Re-open an APPROVED job back to AWAITING_REVIEW for amendment.
+
+        The approval record is preserved in the audit trail. A new audit
+        entry is appended recording who re-opened and why.
+        """
+        job = self.get_job(job_id)
+        if job is None:
+            raise ValueError(f"Job not found: {job_id}")
+        if job.status != AnalysisStatus.APPROVED:
+            raise ValueError(
+                f"Job {job_id} cannot be re-opened (status: {job.status.value}). "
+                "Only APPROVED jobs can be re-opened."
+            )
+
+        now = datetime.now(timezone.utc).isoformat()
+        job.status = AnalysisStatus.AWAITING_REVIEW
+        job.updated_at = now
+        job.audit_trail.append({
+            "action": "review:reopened",
+            "reviewer_name": reviewer_name,
+            "timestamp": now,
+            "details": {"reason": reason},
+        })
+
+        _persist(job)
+        logger.info(
+            "Job %s re-opened by %s (reason: %s)", job_id, reviewer_name, reason or "none"
+        )
+        return job
+
     def apply_overrides(
         self,
         job_id: str,

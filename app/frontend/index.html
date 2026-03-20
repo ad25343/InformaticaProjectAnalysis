@@ -104,6 +104,33 @@
     const ConfBadge = ({ level }) => <Badge label={level} style={confStyles[level] || confStyles.UNCLASSIFIED} />;
     const tierStyles = { 1: "text-green-400 bg-green-900/20", 2: "text-amber-400 bg-amber-900/20", 3: "text-red-400 bg-red-900/20" };
 
+    // T-shirt effort sizing
+    const tShirt = (hours) => {
+      if (!hours || hours <= 0) return { label: "S", color: "text-green-400 bg-green-900/20 border-green-700", tip: "< 2 dev-days" };
+      if (hours < 16)  return { label: "S",  color: "text-green-400 bg-green-900/20 border-green-700",  tip: "< 2 dev-days" };
+      if (hours < 40)  return { label: "M",  color: "text-amber-400 bg-amber-900/20 border-amber-700",  tip: "2–5 dev-days" };
+      if (hours < 80)  return { label: "L",  color: "text-orange-400 bg-orange-900/20 border-orange-700", tip: "1–2 weeks" };
+      return              { label: "XL", color: "text-red-400 bg-red-900/20 border-red-700",     tip: "needs scoping" };
+    };
+    const TShirtBadge = ({ hours }) => {
+      const t = tShirt(hours);
+      return <span className={`px-2 py-0.5 rounded border text-xs font-bold ${t.color}`} title={t.tip}>{t.label}</span>;
+    };
+    // Confidence reason builder (pure data, no API call)
+    const confReasons = (group) => {
+      const members = group.members || [];
+      const reasons = [];
+      if (members.length < 3) reasons.push(`Only ${members.length} member${members.length !== 1 ? "s" : ""} — small group, pattern may not hold`);
+      const tiers = [...new Set(members.map(m => m.variation_tier).filter(Boolean))];
+      if (tiers.length > 1) reasons.push(`Mixed variation tiers (${tiers.map(t => "Tier " + t).join(", ")}) — members may not be equivalent`);
+      const riskCount = members.filter(m => (m.ai_risk_flags || []).length > 0).length;
+      if (riskCount > 0) reasons.push(`${riskCount} member${riskCount !== 1 ? "s" : ""} ${riskCount !== 1 ? "have" : "has"} AI risk flags — complexity not fully captured by spine`);
+      const lowCount = members.filter(m => (m.confidence || "").toUpperCase() === "LOW").length;
+      if (lowCount > 0 && (group.overall_confidence || "").toUpperCase() !== "LOW") reasons.push(`${lowCount} LOW-confidence member${lowCount !== 1 ? "s" : ""} within group`);
+      if (reasons.length === 0) reasons.push("Strong spine match across all members");
+      return reasons;
+    };
+
     // ─── Spine visualization ────────────────────────────────
     const SpineViz = ({ spine }) => {
       if (!spine) return null;
@@ -125,73 +152,252 @@
       const [configPath, setConfigPath] = useState("");
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState(null);
+      const [stats, setStats] = useState(null);
+      const [jobs, setJobs] = useState(null);
+      const [dragging, setDragging] = useState(false);
+      const [showYaml, setShowYaml] = useState(false);
+      const fileRef = useRef(null);
+
+      useEffect(() => {
+        fetchJSON("/stats").then(setStats).catch(() => {});
+        fetchJSON("/projects").then(setJobs).catch(() => setJobs([]));
+      }, []);
 
       const start = async () => {
         if (!configPath.trim()) return;
-        setLoading(true);
-        setError(null);
+        setLoading(true); setError(null);
         try {
           const job = await postJSON("/projects/folder", { config_path: configPath.trim() });
           onJobStarted(job.job_id);
-        } catch (e) {
-          setError(e.message);
-        } finally {
-          setLoading(false);
-        }
+        } catch (e) { setError(e.message); }
+        finally { setLoading(false); }
       };
 
+      const uploadZip = async (file) => {
+        if (!file || !file.name.endsWith(".zip")) { setError("Please drop a .zip file of Informatica XMLs"); return; }
+        setLoading(true); setError(null);
+        try {
+          const fd = new FormData();
+          fd.append("file", file);
+          fd.append("project_name", file.name.replace(".zip", ""));
+          const r = await fetch(`${API}/projects/zip`, { method: "POST", body: fd });
+          if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+          const job = await r.json();
+          onJobStarted(job.job_id);
+        } catch (e) { setError(e.message); }
+        finally { setLoading(false); }
+      };
+
+      const onDrop = (e) => { e.preventDefault(); setDragging(false); const f = e.dataTransfer.files[0]; if (f) uploadZip(f); };
+
+      const YAML_EXAMPLE = `project:
+  name: "My Migration Project"
+  programme: "DataMigration-2026"
+
+source:
+  type: folder
+  location: /path/to/informatica/xmls
+  include_globs:
+    - "**/*.xml"
+
+settings:
+  ai_risk_analysis: true
+  detect_duplicates: true
+  name_groups: true
+  detect_anomalies: true
+  generate_reviewer_brief: true
+  chat_enabled: true`;
+
+      const awaitingJobs = (jobs || []).filter(j => j.status === "AWAITING_REVIEW");
+      const otherJobs = (jobs || []).filter(j => j.status !== "AWAITING_REVIEW");
+      const hasJobs = (jobs || []).length > 0;
+
       return (
-        <div className="min-h-screen bg-slate-900 dot-grid flex items-center justify-center">
-          <div className="bg-slate-800 rounded-xl border border-slate-700 shadow-xl shadow-slate-900/50 p-8 max-w-lg w-full">
-            <div className="text-center mb-6">
-              <h1 className="text-xl font-semibold text-slate-100">InformaticaProjectAnalysis</h1>
-              <p className="text-sm text-slate-400 mt-1">Pre-conversion analysis for Informatica → open code</p>
+        <div className="min-h-screen bg-slate-900 dot-grid">
+          {/* Header */}
+          <header className="border-b border-slate-700 bg-slate-900/80 backdrop-blur px-8 py-4 flex items-center justify-between">
+            <div>
+              <h1 className="text-xl font-bold text-sky-400 font-mono">InformaticaProjectAnalysis</h1>
+              <p className="text-xs text-slate-500 mt-0.5">Pre-conversion analysis · Informatica → cloud-native</p>
             </div>
+            <span className="text-xs text-slate-600 font-mono">v1.8.2</span>
+          </header>
 
-            <label className="block text-sm font-medium text-slate-300 mb-1">Project Config Path</label>
-            <div className="flex gap-2 mb-4">
-              <input
-                type="text"
-                value={configPath}
-                onChange={e => setConfigPath(e.target.value)}
-                placeholder="/path/to/project.yaml"
-                className="flex-1 px-3 py-2 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none"
-                onKeyDown={e => e.key === "Enter" && start()}
-              />
-              <button
-                onClick={start}
-                disabled={loading || !configPath.trim()}
-                className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-sky-500 rounded-md hover:bg-sky-600 disabled:opacity-50"
-              >
-                {loading ? <span className="spinner inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" /> : <PlayIcon className="w-4 h-4" />}
-                Analyze
-              </button>
-            </div>
+          <div className="max-w-6xl mx-auto px-8 py-8">
 
-            {error && <p className="text-sm text-red-400 bg-red-900/20 px-3 py-2 rounded">{error}</p>}
+            {/* ── Metrics bar ── */}
+            {stats && (
+              <div className="grid grid-cols-5 gap-4 mb-8">
+                {[
+                  { label: "Projects Analyzed", value: stats.total_projects, color: "text-slate-100" },
+                  { label: "Total Mappings", value: stats.total_mappings.toLocaleString(), color: "text-sky-400" },
+                  { label: "Avg Scope Reduction", value: `${stats.avg_scope_reduction}%`, color: "text-green-400", highlight: true },
+                  { label: "Awaiting Review", value: stats.awaiting_review, color: stats.awaiting_review > 0 ? "text-amber-400" : "text-slate-400", pulse: stats.awaiting_review > 0 },
+                  { label: "Approved Strategies", value: stats.approved, color: "text-green-400" },
+                ].map((m, i) => (
+                  <div key={i} className={`bg-slate-800 rounded-lg border ${m.highlight ? "border-green-700/50" : "border-slate-700"} p-4 card-hover`}>
+                    <p className="text-xs text-slate-400 uppercase tracking-wide">{m.label}</p>
+                    <p className={`text-2xl font-bold mt-1 ${m.color} flex items-center gap-2`}>
+                      {m.value}
+                      {m.pulse && <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
 
-            <div className="border-t border-slate-700 pt-4 mt-4">
-              <p className="text-xs text-slate-500">Or select a previous analysis:</p>
-              <JobList onSelect={onJobSelected || onJobStarted} />
+            <div className="grid grid-cols-2 gap-8">
+              {/* ── Left: Start Analysis ── */}
+              <div>
+                <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-widest mb-4 font-mono">Start New Analysis</h2>
+
+                {/* ZIP drop zone */}
+                <div
+                  onDrop={onDrop}
+                  onDragOver={e => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onClick={() => fileRef.current?.click()}
+                  className={`rounded-xl border-2 border-dashed p-8 text-center cursor-pointer transition-all mb-4 ${
+                    dragging ? "border-sky-400 bg-sky-900/20" : "border-slate-600 hover:border-sky-600 hover:bg-slate-800/60"
+                  }`}
+                >
+                  <input ref={fileRef} type="file" accept=".zip" className="hidden" onChange={e => uploadZip(e.target.files[0])} />
+                  <div className="text-3xl mb-2">📦</div>
+                  <p className="text-sm font-medium text-slate-300">Drop a ZIP of Informatica XMLs</p>
+                  <p className="text-xs text-slate-500 mt-1">or click to browse · auto-configured</p>
+                </div>
+
+                <div className="flex items-center gap-3 my-3">
+                  <div className="flex-1 h-px bg-slate-700" />
+                  <span className="text-xs text-slate-500">or use a config file</span>
+                  <div className="flex-1 h-px bg-slate-700" />
+                </div>
+
+                {/* Config path */}
+                <div className="flex gap-2 mb-2">
+                  <input type="text" value={configPath} onChange={e => setConfigPath(e.target.value)}
+                    placeholder="/path/to/project.yaml"
+                    className="flex-1 px-3 py-2 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none font-mono"
+                    onKeyDown={e => e.key === "Enter" && start()} />
+                  <button onClick={start} disabled={loading || !configPath.trim()}
+                    className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-sky-500 rounded-md hover:bg-sky-600 disabled:opacity-50">
+                    {loading ? <span className="spinner inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" /> : <PlayIcon className="w-4 h-4" />}
+                    Analyze
+                  </button>
+                </div>
+
+                <button onClick={() => setShowYaml(s => !s)} className="text-xs text-sky-500 hover:text-sky-400 mb-3">
+                  {showYaml ? "▲ Hide" : "▶ Show"} example config YAML
+                </button>
+                {showYaml && (
+                  <div className="relative mb-4">
+                    <pre className="bg-slate-900 border border-slate-700 rounded-lg p-4 text-xs font-mono text-green-400 overflow-x-auto leading-relaxed">{YAML_EXAMPLE}</pre>
+                    <button onClick={() => navigator.clipboard.writeText(YAML_EXAMPLE)}
+                      className="absolute top-2 right-2 px-2 py-1 text-xs bg-slate-700 text-slate-300 rounded hover:bg-slate-600">Copy</button>
+                  </div>
+                )}
+
+                {error && <p className="text-sm text-red-400 bg-red-900/20 px-3 py-2 rounded mt-2">{error}</p>}
+
+                {/* Empty state guide */}
+                {jobs !== null && !hasJobs && (
+                  <div className="mt-6 bg-slate-800 rounded-lg border border-slate-700 p-5">
+                    <p className="text-xs text-slate-400 uppercase tracking-widest mb-4 font-mono">Quick Start</p>
+                    <div className="space-y-3">
+                      {[
+                        ["① Create config", "Point a YAML at your Informatica XML folder (or just drop a ZIP above)"],
+                        ["② Run analysis", "Enter the path and click Analyze — takes 1–3 min"],
+                        ["③ Review & export", "Tech Lead approves the strategy, then download PDF / Excel / JSON"],
+                      ].map(([step, desc], i) => (
+                        <div key={i} className="flex gap-3">
+                          <span className="flex-shrink-0 text-sky-400 font-mono text-sm font-bold">{step.split(" ")[0]}</span>
+                          <div>
+                            <p className="text-sm font-medium text-slate-300">{step.slice(step.indexOf(" ") + 1)}</p>
+                            <p className="text-xs text-slate-500">{desc}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* ── Right: Recent Jobs ── */}
+              <div>
+                <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-widest mb-4 font-mono">
+                  Recent Analyses
+                  {jobs !== null && <span className="text-slate-500 font-normal ml-2">({jobs.length})</span>}
+                </h2>
+
+                {jobs === null && <div className="text-slate-500 text-sm">Loading…</div>}
+                {jobs !== null && jobs.length === 0 && (
+                  <p className="text-xs text-slate-600">No analyses yet. Start one on the left.</p>
+                )}
+
+                {/* AWAITING REVIEW — floated to top */}
+                {awaitingJobs.length > 0 && (
+                  <div className="mb-3 space-y-2">
+                    <p className="text-xs text-amber-400 font-mono uppercase tracking-widest">⚡ Needs Review</p>
+                    {awaitingJobs.map(j => (
+                      <JobCard key={j.job_id} job={j} onSelect={onJobSelected || onJobStarted} urgent />
+                    ))}
+                  </div>
+                )}
+
+                {/* Other jobs */}
+                <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+                  {otherJobs.map(j => (
+                    <JobCard key={j.job_id} job={j} onSelect={onJobSelected || onJobStarted} />
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </div>
       );
     }
 
-    function JobList({ onSelect }) {
-      const [jobs, setJobs] = useState([]);
-      useEffect(() => { fetchJSON("/projects").then(setJobs).catch(() => {}); }, []);
-      if (jobs.length === 0) return <p className="text-xs text-slate-600 mt-2">No previous analyses found.</p>;
+    function JobCard({ job, onSelect, urgent }) {
+      const statusColors = {
+        APPROVED: "text-green-400 bg-green-900/20 border-green-700",
+        AWAITING_REVIEW: "text-amber-400 bg-amber-900/20 border-amber-700",
+        RUNNING: "text-sky-400 bg-sky-900/20 border-sky-700",
+        FAILED: "text-red-400 bg-red-900/20 border-red-700",
+      };
+      const statusLabel = {
+        APPROVED: "✓ Approved",
+        AWAITING_REVIEW: "⚡ Awaiting Review",
+        RUNNING: "⟳ Running",
+        FAILED: "✗ Failed",
+      };
+      const borderClass = urgent ? "border-amber-700/50" : "border-slate-700";
+      const timeAgo = (ts) => {
+        if (!ts) return "";
+        const diff = (Date.now() - new Date(ts).getTime()) / 1000;
+        if (diff < 60) return "just now";
+        if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+        if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+        return `${Math.floor(diff / 86400)}d ago`;
+      };
       return (
-        <div className="mt-2 space-y-1">
-          {jobs.map(j => (
-            <button key={j.job_id} onClick={() => onSelect(j.job_id)}
-              className="w-full text-left px-3 py-2 text-xs bg-slate-900 rounded border border-slate-700 hover:bg-sky-900/30">
-              <span className="font-medium text-slate-300">{j.project_name}</span>
-              <span className="text-slate-500 ml-2">{j.status}</span>
-            </button>
-          ))}
+        <div className={`bg-slate-800 rounded-lg border ${borderClass} p-4 card-hover`}>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-slate-100 truncate">{job.project_name}</p>
+              <p className="text-xs text-slate-500 mt-0.5">{timeAgo(job.updated_at || job.created_at)}</p>
+            </div>
+            <span className={`flex-shrink-0 px-2 py-0.5 rounded border text-xs font-medium ${statusColors[job.status] || "text-slate-400 border-slate-600"}`}>
+              {statusLabel[job.status] || job.status}
+            </span>
+          </div>
+          <button onClick={() => onSelect(job.job_id)}
+            className={`mt-3 w-full py-1.5 text-xs font-medium rounded transition-colors ${
+              urgent
+                ? "bg-amber-500 text-white hover:bg-amber-600"
+                : "bg-slate-700 text-slate-300 hover:bg-slate-600"
+            }`}>
+            {urgent ? "Review now →" : "Open"}
+          </button>
         </div>
       );
     }
@@ -381,7 +587,7 @@
                   <th className="pb-2 font-medium">Spine</th>
                   <th className="pb-2 font-medium text-center">Mappings</th>
                   <th className="pb-2 font-medium text-center">Confidence</th>
-                  <th className="pb-2 font-medium text-right">Output</th>
+                  <th className="pb-2 font-medium text-right">Effort</th>
                 </tr>
               </thead>
               <tbody>
@@ -396,7 +602,9 @@
                     <td className="py-2.5 text-slate-400 font-mono text-xs">{g.spine}</td>
                     <td className="py-2.5 text-center text-slate-300">{g.member_count}</td>
                     <td className="py-2.5 text-center"><ConfBadge level={g.overall_confidence || "MEDIUM"} /></td>
-                    <td className="py-2.5 text-right text-xs text-slate-400">1 template + config</td>
+                    <td className="py-2.5 text-right">
+                      <TShirtBadge hours={(g.members || []).reduce((s, m) => s + (m.calibrated_effort_hours || m.estimated_effort_hours || 0), 0)} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -520,9 +728,24 @@
       const [reviewerName, setReviewerName] = useState("");
       const [notes, setNotes] = useState("");
       const [showForm, setShowForm] = useState(false);
+      const [showReopen, setShowReopen] = useState(false);
+      const [reopenName, setReopenName] = useState("");
+      const [reopenReason, setReopenReason] = useState("");
       const [formAction, setFormAction] = useState(null);
       const [submitting, setSubmitting] = useState(false);
       const [error, setError] = useState(null);
+
+      const handleReopen = async () => {
+        if (!reopenName.trim()) return;
+        setSubmitting(true); setError(null);
+        try {
+          await postJSON(`/projects/${jobId}/reopen`, { reviewer_name: reopenName.trim(), reason: reopenReason.trim() });
+          setState("pending");
+          setShowReopen(false);
+          if (onReviewSubmitted) onReviewSubmitted();
+        } catch (e) { setError(e.message); }
+        finally { setSubmitting(false); }
+      };
 
       const handleSubmit = async () => {
         if (!reviewerName.trim()) return;
@@ -564,8 +787,14 @@
               </div>
             )}
             {state === "approved" && (
-              <div className="flex items-center gap-2 text-green-400">
-                <CheckIcon className="w-5 h-5" /><span className="text-sm font-medium">Approved</span>
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 text-green-400">
+                  <CheckIcon className="w-5 h-5" /><span className="text-sm font-medium">Approved</span>
+                </div>
+                <button onClick={() => setShowReopen(true)}
+                  className="px-3 py-1.5 text-xs text-slate-400 border border-slate-600 rounded hover:bg-slate-700">
+                  Re-open for amendment
+                </button>
               </div>
             )}
             {state === "rejected" && (
@@ -574,6 +803,31 @@
               </div>
             )}
           </div>
+          {showReopen && (
+            <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
+              <p className="text-xs text-slate-400">Re-opening reverts to <strong className="text-slate-300">Awaiting Review</strong>. The original approval is preserved in the audit trail.</p>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Your name *</label>
+                <input type="text" value={reopenName} onChange={e => setReopenName(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none"
+                  placeholder="Tech Lead name" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Reason for re-opening</label>
+                <input type="text" value={reopenReason} onChange={e => setReopenReason(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none"
+                  placeholder="e.g. Group 4 needs adjustment" />
+              </div>
+              {error && <p className="text-xs text-red-400">{error}</p>}
+              <div className="flex gap-2">
+                <button onClick={() => setShowReopen(false)} className="px-3 py-1.5 text-xs text-slate-400 border border-slate-700 rounded-md hover:bg-slate-700">Cancel</button>
+                <button onClick={handleReopen} disabled={submitting || !reopenName.trim()}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-sky-500 rounded-md hover:bg-sky-600 disabled:opacity-50">
+                  {submitting ? "Re-opening…" : "Confirm Re-open"}
+                </button>
+              </div>
+            </div>
+          )}
           {showForm && (
             <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
               <div>
@@ -607,13 +861,34 @@
     // ─── Pattern Groups View ────────────────────────────────
     function PatternGroupsView({ groups, jobId, onGroupsChanged }) {
       const [selectedIdx, setSelectedIdx] = useState(0);
+      const [groupSearch, setGroupSearch] = useState("");
+      const [confFilter, setConfFilter] = useState("ALL");
+      const filteredGroups = groups.filter(gr => {
+        const name = (gr.ai_name || gr.group_name || "").toLowerCase();
+        const matchSearch = !groupSearch || name.includes(groupSearch.toLowerCase());
+        const conf = (gr.overall_confidence || "MEDIUM").toUpperCase();
+        const matchConf = confFilter === "ALL" || conf === confFilter;
+        return matchSearch && matchConf;
+      });
       const [overrideError, setOverrideError] = useState(null);
       const [overrideLoading, setOverrideLoading] = useState(false);
       const [noteText, setNoteText] = useState("");
       const [noteReviewer, setNoteReviewer] = useState("");
 
       if (!groups || groups.length === 0) return <div className="p-6 text-slate-500">No pattern groups found.</div>;
-      const g = groups[selectedIdx] || groups[0];
+      if (filteredGroups.length === 0) return (
+        <div className="flex h-[calc(100vh-105px)]">
+          <div className="w-80 bg-slate-900 border-r border-slate-700 flex-shrink-0 p-3">
+            <p className="text-xs text-slate-400 uppercase tracking-wide px-2 mb-2">Pattern Groups</p>
+            <input type="text" placeholder="Search groups…" value={groupSearch} onChange={e => setGroupSearch(e.target.value)}
+              className="w-full px-2 py-1.5 text-xs bg-slate-800 border border-slate-600 text-slate-100 placeholder-slate-500 rounded mb-2 focus:ring-1 focus:ring-sky-500 outline-none" />
+            <p className="text-xs text-slate-500 px-2 mt-4">No groups match your filter.</p>
+            <button onClick={() => { setGroupSearch(""); setConfFilter("ALL"); }} className="text-xs text-sky-500 px-2 mt-2">Clear filters</button>
+          </div>
+          <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">No groups match the current filter.</div>
+        </div>
+      );
+      const g = filteredGroups[selectedIdx] || filteredGroups[0] || groups[0];
 
       const doOverride = async (action, mappingName, fromGroup, toGroup) => {
         const reviewer = prompt("Reviewer name:");
@@ -655,8 +930,26 @@
           {/* Left panel */}
           <div className="w-80 bg-slate-900 border-r border-slate-700 overflow-y-auto flex-shrink-0">
             <div className="p-3">
-              <p className="text-xs text-slate-400 uppercase tracking-wide px-2 mb-2">Pattern Groups ({groups.length})</p>
-              {groups.map((gr, i) => (
+              <p className="text-xs text-slate-400 uppercase tracking-wide px-2 mb-2">Pattern Groups</p>
+              <input
+                type="text"
+                placeholder="Search groups…"
+                value={groupSearch}
+                onChange={e => setGroupSearch(e.target.value)}
+                className="w-full px-2 py-1.5 text-xs bg-slate-800 border border-slate-600 text-slate-100 placeholder-slate-500 rounded mb-2 focus:ring-1 focus:ring-sky-500 outline-none"
+              />
+              <div className="flex gap-1 mb-2 flex-wrap">
+                {["ALL", "HIGH", "MEDIUM", "LOW"].map(f => (
+                  <button key={f} onClick={() => setConfFilter(f)}
+                    className={`px-2 py-0.5 text-xs rounded border transition-colors ${
+                      confFilter === f
+                        ? (f === "HIGH" ? "bg-green-900/40 border-green-600 text-green-300" : f === "MEDIUM" ? "bg-amber-900/40 border-amber-600 text-amber-300" : f === "LOW" ? "bg-red-900/40 border-red-600 text-red-300" : "bg-sky-900/40 border-sky-600 text-sky-300")
+                        : "border-slate-600 text-slate-400 hover:border-slate-500"
+                    }`}>{f}</button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-600 px-1 mb-1">{filteredGroups.length} of {groups.length}</p>
+              {filteredGroups.map((gr, i) => (
                 <button key={gr.group_id || i} onClick={() => setSelectedIdx(i)}
                   className={`w-full text-left px-3 py-2.5 rounded-md mb-1 transition-colors ${
                     selectedIdx === i ? "bg-sky-900/30 border border-sky-700" : "hover:bg-slate-700 border border-transparent"}`}>
@@ -795,10 +1088,21 @@
 
             {/* Evidence */}
             <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-4">
-              <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Evidence — Why These Were Grouped</p>
+              <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Evidence — Grouping Rationale</p>
               <div className="text-sm text-slate-400 space-y-2">
                 <p>All {(g.members || []).length} mappings share spine: <span className="font-mono text-xs bg-slate-900 px-1.5 py-0.5 rounded">{g.spine_signature || g.spine}</span></p>
                 <p className="text-xs text-slate-500 mt-2">Recommendation: 1 parameterized template + 1 config with {(g.members || []).length} entries.</p>
+              </div>
+              <div className="mt-3 border-t border-slate-700 pt-3">
+                <p className="text-xs text-slate-400 uppercase tracking-wide mb-2">Why this confidence?</p>
+                <ul className="space-y-1">
+                  {confReasons(g).map((r, i) => (
+                    <li key={i} className="flex gap-2 text-xs">
+                      <span className={`flex-shrink-0 ${(g.overall_confidence || "").toUpperCase() === "HIGH" ? "text-green-400" : (g.overall_confidence || "").toUpperCase() === "LOW" ? "text-red-400" : "text-amber-400"}`}>→</span>
+                      <span className="text-slate-400">{r}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
 

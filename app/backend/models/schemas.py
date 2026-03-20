@@ -662,3 +662,9 @@ class ChatResponse(BaseModel):
     message_id: str
     content: str
     created_at: str
+
+
+class ReopenRequest(BaseModel):
+    """Request body for re-opening an approved job."""
+    reviewer_name: str = Field(..., min_length=1)
+    reason: str = Field(default="")
