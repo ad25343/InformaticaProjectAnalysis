@@ -9,9 +9,9 @@
 ## Project
 
 **Name:** InformaticaProjectAnalysis
-**Purpose:** Pre-conversion estate analyser for Informatica PowerCenter migrations. Analyses the full mapping estate, groups similar mappings into templates, builds a dependency DAG, and produces an approved wave-ready conversion strategy.
+**Purpose:** Pre-conversion estate analyser for Informatica PowerCenter migrations. Analyses the full mapping estate, groups similar mappings into templates, builds a dependency DAG, runs 7 AI enhancement agents, and produces an approved wave-ready conversion strategy.
 **Companion tool:** InformaticaConversion (`/Users/aravinddoma/ClaudeCowork/InformaticaConversion`) — this tool plans; that tool executes.
-**Status:** v1.0.0 complete and production-ready. Roadmap: v1.1–v1.5 planned but not yet built.
+**Status:** v1.8.2 active. 177 tests passing. Dark dev UI, AI agents, team chat, programme portfolio, persona reports all shipped.
 
 ---
 
@@ -281,13 +281,45 @@ Converter reference: `/Users/aravinddoma/ClaudeCowork/InformaticaConversion`
 
 ---
 
-## Working agreements
+## Working agreements — Permissions (read this first, every session)
 
-- **Permission:** Full access to this project is granted. Work autonomously — read, edit, create, run tests without asking. Flag genuinely irreversible actions (dropping data, force push) but don't gate normal coding operations.
-- **Before deleting code:** Always `git commit` or `git tag` first so there is a fallback point. Note the commit/tag SHA.
-- **Merging:** Run tests before every merge to main. Don't merge broken tests.
-- **Session discipline:** One feature per session. Merge at natural milestones — don't let sessions run until context exhausts.
+### Pre-authorised — do without asking, ever
+
+The following are **permanently and unconditionally pre-authorised** for this project
+and all projects under `/Users/aravinddoma/ClaudeCowork/`. Do not ask for confirmation.
+Do not pause. Just do it.
+
+| Category | Pre-authorised actions |
+|---|---|
+| **Files** | Read any file · Edit any file · Write new files · Create directories |
+| **Bash / shell** | Run any shell command · Install pip packages · Run npm/node · Run scripts |
+| **Tests** | `python -m pytest` in any form · `ruff check` · any test runner |
+| **Git** | `git add` · `git commit` · `git status` · `git diff` · `git log` · `git branch` · `git checkout` · `git stash` |
+| **Server** | `uvicorn` · `python -m app.*` · any dev server start/stop |
+| **Python env** | `pip install` · `pip uninstall` · reading requirements.txt and installing |
+| **Node / npm** | `npm install` · `node script.js` · any pptxgenjs / skill script |
+| **Subagents** | Launch any agent (Explore, Plan, general-purpose) without asking |
+| **PPTX skill** | Generate .pptx files to /Users/aravinddoma/Downloads/ without asking |
+| **Browser tools** | Navigate, read page, screenshot, fill forms — without asking |
+| **DB operations** | Read/write the SQLite database at app/data/jobs.db |
+| **Worktrees** | Create, switch to, commit in any git worktree under this project |
+
+### Still requires confirmation (irreversible / high-risk only)
+
+Only pause and ask for these — nothing else:
+
+- `git push --force` to main/master
+- `git reset --hard` discarding uncommitted work
+- Permanently deleting files outside the project directory
+- Sharing credentials, API keys, or passwords anywhere
+
+### Workflow
+
+- **Before deleting code:** `git commit` first so there is a fallback point. Note the SHA.
+- **Tests before merge:** Run full test suite before merging to main. Don't merge broken.
+- **Session discipline:** One feature per session. Commit at natural milestones.
 - **This file:** Update CLAUDE.md when architecture decisions change or priorities shift.
+- **Stale CLAUDE.md is harmful** — keep it current. Wrong info misleads more than no info.
 
 ---
 
