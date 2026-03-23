@@ -115,22 +115,40 @@ def init_db() -> None:
                 created_at   TEXT NOT NULL
             )
         """)
-        # v1.6: users table for persona-based authentication
         conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
-                user_id       TEXT PRIMARY KEY,
-                username      TEXT NOT NULL UNIQUE,
-                password_hash TEXT NOT NULL DEFAULT '',
-                role          TEXT NOT NULL DEFAULT 'ANALYST',
-                display_name  TEXT NOT NULL DEFAULT '',
-                is_active     INTEGER NOT NULL DEFAULT 1,
-                created_at    TEXT NOT NULL,
-                last_login_at TEXT NOT NULL DEFAULT ''
+                user_id    TEXT PRIMARY KEY,
+                username   TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role       TEXT NOT NULL DEFAULT 'TECH_LEAD',
+                full_name  TEXT NOT NULL DEFAULT '',
+                is_active  INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                last_login TEXT NOT NULL DEFAULT ''
             )
         """)
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)"
-        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                message_id TEXT PRIMARY KEY,
+                job_id     TEXT NOT NULL,
+                username   TEXT NOT NULL,
+                role       TEXT NOT NULL,
+                content    TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_job_id ON chat_messages(job_id, created_at)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS notifications (
+                notif_id   TEXT PRIMARY KEY,
+                event      TEXT NOT NULL,
+                job_id     TEXT NOT NULL,
+                title      TEXT NOT NULL,
+                body       TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_notif_created ON notifications(created_at DESC)")
     logger.info("Database initialized at %s", _DB_PATH)
 
 
@@ -263,119 +281,74 @@ def upsert_cached_parse(
 
 
 # ---------------------------------------------------------------------------
-# User CRUD (v1.6)
+# Chat CRUD (v1.8)
 # ---------------------------------------------------------------------------
 
-def _row_to_user(row: sqlite3.Row) -> "User":  # noqa: F821 — imported at call sites
-    """Convert a sqlite3.Row from the users table to a User schema object."""
-    from app.backend.models.schemas import User, UserRole  # noqa: PLC0415
-    return User(
-        user_id=row["user_id"],
-        username=row["username"],
-        password_hash=row["password_hash"],
-        role=UserRole(row["role"]),
-        display_name=row["display_name"],
-        is_active=bool(row["is_active"]),
-        created_at=row["created_at"],
-        last_login_at=row["last_login_at"],
-    )
-
-
-def create_user(
-    user_id: str,
+def save_chat_message(
+    message_id: str,
+    job_id: str,
     username: str,
-    password_hash: str,
     role: str,
-    display_name: str,
+    content: str,
     created_at: str,
 ) -> None:
-    """Insert a new user. Raises sqlite3.IntegrityError if username already exists."""
+    """Persist a chat message turn."""
     with _connect() as conn:
         conn.execute(
-            """INSERT INTO users
-               (user_id, username, password_hash, role, display_name,
-                is_active, created_at, last_login_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?, '')""",
-            (user_id, username.lower(), password_hash, role, display_name, created_at),
+            """INSERT INTO chat_messages
+               (message_id, job_id, username, role, content, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (message_id, job_id, username, role, content, created_at),
         )
 
 
-def get_user(user_id: str):
-    """Fetch a user by ID. Returns User schema object or None."""
-    with _connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM users WHERE user_id = ?", (user_id,)
-        ).fetchone()
-    return _row_to_user(row) if row else None
-
-
-def get_user_by_username(username: str):
-    """Fetch a user by username (case-insensitive). Returns User or None."""
-    with _connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM users WHERE username = ?", (username.lower(),)
-        ).fetchone()
-    return _row_to_user(row) if row else None
-
-
-def list_users() -> list:
-    """List all users ordered by created_at."""
+def get_chat_history(job_id: str, limit: int = 100) -> list[dict]:
+    """Return chat messages for a job, oldest-first, capped at limit."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM users ORDER BY created_at ASC"
+            """SELECT message_id, job_id, username, role, content, created_at
+               FROM chat_messages
+               WHERE job_id = ?
+               ORDER BY created_at ASC
+               LIMIT ?""",
+            (job_id, limit),
         ).fetchall()
-    return [_row_to_user(r) for r in rows]
+    return [dict(r) for r in rows]
 
 
-def update_user(
-    user_id: str,
-    *,
-    role: str | None = None,
-    display_name: str | None = None,
-    is_active: bool | None = None,
-    password_hash: str | None = None,
-) -> bool:
-    """Update mutable user fields. Returns True if a row was updated."""
-    updates: list[str] = []
-    params: list[Any] = []
-
-    if role is not None:
-        updates.append("role = ?")
-        params.append(role)
-    if display_name is not None:
-        updates.append("display_name = ?")
-        params.append(display_name)
-    if is_active is not None:
-        updates.append("is_active = ?")
-        params.append(1 if is_active else 0)
-    if password_hash is not None:
-        updates.append("password_hash = ?")
-        params.append(password_hash)
-
-    if not updates:
-        return False
-
-    params.append(user_id)
+def clear_chat_history(job_id: str) -> int:
+    """Delete all chat messages for a job. Returns deleted count."""
     with _connect() as conn:
         cursor = conn.execute(
-            f"UPDATE users SET {', '.join(updates)} WHERE user_id = ?",
-            params,
+            "DELETE FROM chat_messages WHERE job_id = ?", (job_id,)
         )
-        return cursor.rowcount > 0
+        return cursor.rowcount
 
 
-def touch_user_login(user_id: str) -> None:
-    """Update last_login_at to now."""
-    now = datetime.now(timezone.utc).isoformat()
+# ---------------------------------------------------------------------------
+# Notifications
+# ---------------------------------------------------------------------------
+
+def insert_notification(notif_id: str, event: str, job_id: str,
+                        title: str, body: str, created_at: str) -> None:
+    """Persist a new notification."""
     with _connect() as conn:
         conn.execute(
-            "UPDATE users SET last_login_at = ? WHERE user_id = ?",
-            (now, user_id),
+            """INSERT OR IGNORE INTO notifications
+               (notif_id, event, job_id, title, body, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (notif_id, event, job_id, title, body, created_at),
         )
 
 
-def count_users() -> int:
-    """Return total number of user records."""
+def get_notifications(limit: int = 20) -> list[dict]:
+    """Return the most recent notifications, newest first."""
     with _connect() as conn:
-        row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
-    return row[0] if row else 0
+        rows = conn.execute(
+            """SELECT notif_id, event, job_id, title, body, created_at
+               FROM notifications
+               ORDER BY created_at DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]

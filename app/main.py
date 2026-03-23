@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -21,20 +21,16 @@ from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.backend.agents.config_parser import ConfigParseError
-from app.backend.auth import get_current_user, require_role
 from app.backend.config import settings
 from app.backend.db import database as db
 from app.backend.models.schemas import (
-    AssignmentRequest,
-    CreateUserRequest,
+    ChatRequest,
+    ChatResponse,
     GroupNoteRequest,
-    LoginRequest,
     OverrideRequest,
     ReconciliationResult,
+    ReopenRequest,
     ReviewRequest,
-    UpdateUserRequest,
-    UserPublic,
-    UserRole,
 )
 from app.backend.orchestrator import AnalysisOrchestrator
 
@@ -85,7 +81,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="InformaticaProjectAnalysis",
-    version="1.7.0",
+    version="1.8.0",
     description="Informatica PowerCenter project analysis and pattern grouping tool",
     lifespan=lifespan,
 )
@@ -154,7 +150,7 @@ class JobSummary(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Auth dependency (CI/CD API key — pre-existing)
+# Auth dependency
 # ---------------------------------------------------------------------------
 
 def verify_api_key(x_api_key: str = Header(default="")) -> None:
@@ -164,134 +160,20 @@ def verify_api_key(x_api_key: str = Header(default="")) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Auth endpoints (v1.6)
-# ---------------------------------------------------------------------------
-
-@app.post("/api/auth/login", response_model=dict)
-def login(req: LoginRequest):
-    """Authenticate and return a JWT access token."""
-    from app.backend.auth import create_access_token, verify_password  # noqa: PLC0415
-    user = db.get_user_by_username(req.username)
-    if user is None or not user.is_active:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    if not verify_password(req.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    db.touch_user_login(user.user_id)
-    token = create_access_token(user.user_id, user.username, user.role.value)
-    pub = UserPublic(
-        user_id=user.user_id,
-        username=user.username,
-        role=user.role,
-        display_name=user.display_name,
-        is_active=user.is_active,
-        created_at=user.created_at,
-        last_login_at=user.last_login_at,
-    )
-    return {"access_token": token, "token_type": "bearer", "user": pub.model_dump()}
-
-
-@app.post("/api/auth/logout")
-def logout(current_user: UserPublic = Depends(get_current_user)):
-    """
-    Invalidate the current session token (client-side).
-
-    JWT is stateless — the server does not maintain a blocklist. Calling this
-    endpoint signals intent to log out; the client must discard the token.
-    Tokens expire naturally after 8 hours.
-    """
-    return {"ok": True, "message": "Token invalidated client-side. Please discard your access token."}
-
-
-@app.get("/api/auth/me", response_model=UserPublic)
-def me(current_user: UserPublic = Depends(get_current_user)):
-    """Return the currently authenticated user."""
-    return current_user
-
-
-@app.get("/api/users")
-def list_users(current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
-    """List all users. TECH_LEAD only."""
-    users = db.list_users()
-    return [UserPublic(
-        user_id=u.user_id,
-        username=u.username,
-        role=u.role,
-        display_name=u.display_name,
-        is_active=u.is_active,
-        created_at=u.created_at,
-        last_login_at=u.last_login_at,
-    ).model_dump() for u in users]
-
-
-@app.post("/api/users", status_code=201)
-def create_user(req: CreateUserRequest, current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
-    """Create a new user. TECH_LEAD only."""
-    import uuid  # noqa: PLC0415
-    from datetime import datetime, timezone  # noqa: PLC0415
-    from app.backend.auth import hash_password  # noqa: PLC0415
-    import sqlite3  # noqa: PLC0415
-
-    user_id = str(uuid.uuid4())
-    created_at = datetime.now(timezone.utc).isoformat()
-    try:
-        db.create_user(
-            user_id=user_id,
-            username=req.username,
-            password_hash=hash_password(req.password),
-            role=req.role.value,
-            display_name=req.display_name,
-            created_at=created_at,
-        )
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=409, detail=f"Username '{req.username}' already exists")
-
-    return {"user_id": user_id, "username": req.username.lower(), "role": req.role.value}
-
-
-@app.patch("/api/users/{user_id}")
-def update_user(user_id: str, req: UpdateUserRequest, current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
-    """Update role / display name / active status. TECH_LEAD only."""
-    updated = db.update_user(
-        user_id,
-        role=req.role.value if req.role is not None else None,
-        display_name=req.display_name,
-        is_active=req.is_active,
-    )
-    if not updated:
-        raise HTTPException(status_code=404, detail="User not found")
-    return {"ok": True}
-
-
-@app.delete("/api/users/{user_id}")
-def deactivate_user(user_id: str, current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD))):
-    """Deactivate (soft-delete) a user. TECH_LEAD only."""
-    if user_id == current_user.user_id:
-        raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
-    updated = db.update_user(user_id, is_active=False)
-    if not updated:
-        raise HTTPException(status_code=404, detail="User not found")
-    return {"ok": True}
-
-
-# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "version": "1.6.0", "auth_enabled": settings.auth_enabled}
+    return {"status": "ok", "version": "1.8.0"}
 
 
 @app.post("/api/projects/folder")
 @limiter.limit("10/minute")
-def start_analysis_from_folder(
-    request: Request,
-    body: FolderRequest,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
-    """Start analysis from a project config YAML file path (async via SSE). TECH_LEAD only."""
+def start_analysis_from_folder(request: Request, body: FolderRequest, _auth=None):
+    """Start analysis from a project config YAML file path (async via SSE)."""
     import asyncio
-    verify_api_key(request.headers.get("x-api-key", ""))
+    _auth = verify_api_key(request.headers.get("x-api-key", ""))
 
     # Validate path
     if ".." in body.config_path:
@@ -320,12 +202,8 @@ def start_analysis_from_folder(
 
 @app.post("/api/projects/trigger")
 @limiter.limit("10/minute")
-def trigger_analysis(
-    request: Request,
-    body: TriggerRequest,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
-    """Trigger analysis with inline config (CI/CD use). TECH_LEAD only."""
+def trigger_analysis(request: Request, body: TriggerRequest):
+    """Trigger analysis with inline config (CI/CD use)."""
     import asyncio
     from app.backend.models.schemas import (
         AnalysisSettings, OutputConfig, ProjectConfig, ProjectScope, ProjectSource, ReviewConfig,
@@ -369,11 +247,8 @@ def trigger_analysis(
 
 @app.post("/api/projects/zip")
 @limiter.limit("5/minute")
-async def start_analysis_from_zip(
-    request: Request,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
-    """Upload a ZIP file and start analysis. TECH_LEAD only."""
+async def start_analysis_from_zip(request: Request):
+    """Upload a ZIP file and start analysis."""
     import asyncio
     from fastapi import UploadFile
     from app.backend.models.schemas import (
@@ -539,6 +414,18 @@ def get_strategy_excel(job_id: str):
     )
 
 
+@app.delete("/api/projects/{job_id}")
+def delete_project(job_id: str):
+    """Permanently delete a job and all its data."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    deleted = db.delete_job(job_id)
+    if not deleted:
+        raise HTTPException(status_code=500, detail="Failed to delete job")
+    return {"deleted": True, "job_id": job_id}
+
+
 @app.get("/api/projects/{job_id}/groups")
 def get_pattern_groups(job_id: str):
     """Get pattern groups with members."""
@@ -588,12 +475,8 @@ def get_dependency_graph(job_id: str):
 # ---------------------------------------------------------------------------
 
 @app.post("/api/projects/{job_id}/review")
-def submit_review(
-    job_id: str,
-    request: ReviewRequest,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
-    """Submit APPROVE or REJECT decision. TECH_LEAD only."""
+def submit_review(job_id: str, request: ReviewRequest):
+    """Submit APPROVE or REJECT decision."""
     try:
         job = orchestrator.submit_review(
             job_id=job_id,
@@ -608,13 +491,30 @@ def submit_review(
     return _job_summary(job)
 
 
+@app.post("/api/projects/{job_id}/reopen")
+@limiter.limit("10/minute")
+async def reopen_job(job_id: str, body: ReopenRequest, request: Request):
+    """
+    Re-open an APPROVED job back to AWAITING_REVIEW for amendment.
+
+    Preserves the original approval in the audit trail and appends
+    a re-open event. Override controls re-activate.
+    """
+    try:
+        job = orchestrator.reopen_job(
+            job_id,
+            reviewer_name=body.reviewer_name,
+            reason=body.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _job_summary(job)
+
+
 @app.post("/api/projects/{job_id}/override")
-def submit_overrides(
-    job_id: str,
-    request: OverrideRequest,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
-    """Apply mapping overrides (confirm/move/individualize). TECH_LEAD only."""
+def submit_overrides(job_id: str, request: OverrideRequest):
+    """Apply mapping overrides (confirm/move/individualize)."""
     try:
         job = orchestrator.apply_overrides(
             job_id=job_id,
@@ -627,92 +527,9 @@ def submit_overrides(
     return [g.model_dump() for g in job.pattern_groups]
 
 
-@app.patch("/api/projects/{job_id}/mappings/{mapping_name}/assign")
-def assign_mapping(
-    job_id: str,
-    mapping_name: str,
-    request: AssignmentRequest,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
-    """
-    Assign a mapping to a developer (by username). TECH_LEAD only.
-
-    Set assignee to empty string to unassign. The assignee username is stored
-    on GroupMember.assignee and visible via /api/projects/{id}/groups.
-    v1.7 uses this field to populate the Developer Assignment Sheet.
-    """
-    from datetime import datetime, timezone  # noqa: PLC0415
-    job = orchestrator.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-
-    assigned_at = datetime.now(timezone.utc).isoformat()
-    found = False
-    for group in job.pattern_groups:
-        for member in group.members:
-            if member.mapping_name == mapping_name:
-                member.assignee = request.assignee.strip()
-                member.assigned_at = assigned_at if request.assignee.strip() else ""
-                found = True
-                break
-        if found:
-            break
-
-    if not found:
-        raise HTTPException(status_code=404, detail=f"Mapping not found: {mapping_name}")
-
-    orchestrator._persist(job)
-    return {
-        "mapping_name": mapping_name,
-        "assignee": request.assignee.strip(),
-        "assigned_at": assigned_at if request.assignee.strip() else "",
-    }
-
-
-@app.get("/api/projects/{job_id}/assignments")
-def get_assignments(
-    job_id: str,
-    current_user: UserPublic = Depends(get_current_user),
-):
-    """
-    List mapping assignments for a job.
-
-    DEVELOPER role sees only their own assignments.
-    All other roles see all assignments.
-    """
-    job = orchestrator.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-
-    assignments = []
-    for group in job.pattern_groups:
-        for member in group.members:
-            # DEVELOPERs see only their own work
-            if current_user.role == UserRole.DEVELOPER and member.assignee != current_user.username:
-                continue
-            if member.assignee:
-                assignments.append({
-                    "mapping_name": member.mapping_name,
-                    "group_id": group.group_id,
-                    "group_name": group.group_name,
-                    "assignee": member.assignee,
-                    "assigned_at": member.assigned_at,
-                    "complexity_band": member.complexity_band.value,
-                    "recommended_platform": member.recommended_platform.value,
-                    "estimated_effort_hours": member.estimated_effort_hours,
-                })
-
-    return {"job_id": job_id, "assignments": assignments, "total": len(assignments)}
-
-
 @app.post("/api/projects/{job_id}/groups/{group_id}/notes")
-def add_group_note(
-    job_id: str,
-    group_id: str,
-    request: GroupNoteRequest,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
-    """Add a reviewer note to a pattern group. TECH_LEAD only."""
+def add_group_note(job_id: str, group_id: str, request: GroupNoteRequest):
+    """Add a reviewer note to a pattern group."""
     try:
         job = orchestrator.add_group_note(
             job_id=job_id,
@@ -737,6 +554,71 @@ def get_diff_report(job_id: str):
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
     return {"diff_report": job.diff_report}
+
+
+@app.get("/api/projects/{job_id}/recommendations")
+async def get_recommendations(job_id: str, refresh: bool = False):
+    """
+    Get pre-migration recommendations for a job (deterministic + AI).
+    Results are cached in job state after first generation.
+    Pass ?refresh=true to force regeneration (new AI pass).
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    if job.strategy is None:
+        raise HTTPException(status_code=400, detail="Analysis not complete yet")
+
+    # Serve from cache unless forced refresh
+    if job.recommendations and not refresh:
+        return {
+            "job_id": job_id,
+            "project_name": job.project_name,
+            "recommendation_count": len(job.recommendations),
+            "recommendations": job.recommendations,
+            "cached": True,
+        }
+
+    # Generate, persist, return
+    from app.backend.agents.recommendations_engine import generate_recommendations
+    recs = await generate_recommendations(job)
+
+    state = db.get_job(job_id)["state"]
+    state["recommendations"] = recs
+    db.update_job(job_id, state=state)
+
+    return {
+        "job_id": job_id,
+        "project_name": job.project_name,
+        "recommendation_count": len(recs),
+        "recommendations": recs,
+        "cached": False,
+    }
+
+
+@app.get("/api/projects/{job_id}/anomalies")
+def get_anomaly_report(job_id: str):
+    """Get the AI-detected anomaly report for a job (v1.8)."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return {
+        "job_id": job_id,
+        "anomaly_count": len(job.anomaly_report),
+        "anomalies": job.anomaly_report,
+    }
+
+
+@app.get("/api/projects/{job_id}/reviewer-brief")
+def get_reviewer_brief(job_id: str):
+    """Get the AI-generated reviewer brief for a job (v1.8)."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return {
+        "job_id": job_id,
+        "reviewer_brief": job.reviewer_brief,
+    }
 
 
 @app.get("/api/projects/{job_id}/artifacts")
@@ -803,15 +685,10 @@ def get_reconciliation_xlsx(job_id: str):
 
 @app.post("/api/projects/{job_id}/reconciliation/results")
 @limiter.limit("10/minute")
-def post_reconciliation_results(
-    job_id: str,
-    result: ReconciliationResult,
-    request: Request,
-    current_user: UserPublic = Depends(require_role(UserRole.TECH_LEAD)),
-):
+def post_reconciliation_results(job_id: str, result: ReconciliationResult, request: Request):
     """
     Optional POST-back from the conversion tool reporting reconciliation test outcomes.
-    Stores the result on the job for visibility in the UI. TECH_LEAD only.
+    Stores the result on the job for visibility in the UI.
     """
     job = orchestrator.get_job(job_id)
     if job is None:
@@ -981,6 +858,205 @@ def get_audit_trail(job_id: str | None = Query(default=None)):
 
 
 # ---------------------------------------------------------------------------
+# v1.8 Team Chat  (all roles — open; username from X-Username header)
+# ---------------------------------------------------------------------------
+
+@app.post("/api/projects/{job_id}/chat")
+@limiter.limit("30/minute")
+async def post_chat_message(job_id: str, body: ChatRequest, request: Request):
+    """
+    Send a message to the project's AI chat assistant.
+
+    The assistant has full context of the analysis strategy, groups, risks,
+    and anomalies. All team members can use this.
+
+    Optional: pass X-Username and X-Role headers to personalize responses.
+    """
+    if not settings.chat_enabled:
+        raise HTTPException(status_code=503, detail="Team chat is not enabled on this server")
+
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    if not settings.anthropic_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="AI features require ANTHROPIC_API_KEY to be configured"
+        )
+
+    username = request.headers.get("X-Username", "user")
+    role     = request.headers.get("X-Role", "")
+
+    # Fetch conversation history for this job
+    history_rows = db.get_chat_history(job_id, limit=settings.chat_history_limit)
+    from app.backend.models.schemas import ChatMessage as ChatMsg
+    history = [
+        ChatMsg(
+            message_id=r["message_id"],
+            job_id=r["job_id"],
+            username=r["username"],
+            role=r["role"],
+            content=r["content"],
+            created_at=r["created_at"],
+        )
+        for r in history_rows
+    ]
+
+    # Persist the user message
+    from datetime import datetime, timezone
+    import uuid as _uuid
+    now = datetime.now(timezone.utc).isoformat()
+    user_msg_id = _uuid.uuid4().hex[:16]
+    db.save_chat_message(
+        message_id=user_msg_id,
+        job_id=job_id,
+        username=username,
+        role="user",
+        content=body.message,
+        created_at=now,
+    )
+
+    # Run the AI chat turn
+    from app.backend.agents.team_chat import chat_turn
+    reply = await chat_turn(job, history, body.message, username=username, role=role)
+
+    # Persist the assistant reply
+    asst_msg_id = _uuid.uuid4().hex[:16]
+    now2 = datetime.now(timezone.utc).isoformat()
+    db.save_chat_message(
+        message_id=asst_msg_id,
+        job_id=job_id,
+        username="assistant",
+        role="assistant",
+        content=reply,
+        created_at=now2,
+    )
+
+    return ChatResponse(
+        message_id=asst_msg_id,
+        content=reply,
+        created_at=now2,
+    )
+
+
+@app.get("/api/projects/{job_id}/chat/history")
+def get_chat_history(
+    job_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    """
+    Retrieve the chat history for a project.
+
+    Returns messages oldest-first so the UI can render the conversation
+    in chronological order.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    rows = db.get_chat_history(job_id, limit=limit)
+    return {
+        "job_id": job_id,
+        "messages": rows,
+        "count": len(rows),
+    }
+
+
+@app.delete("/api/projects/{job_id}/chat")
+def clear_chat_history(job_id: str):
+    """
+    Clear all chat messages for a project.
+
+    Useful for resetting context when starting a new review cycle.
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    deleted = db.clear_chat_history(job_id)
+    return {"job_id": job_id, "deleted_count": deleted}
+
+
+@app.get("/api/stats")
+def get_programme_stats():
+    """
+    Return aggregate statistics across all analysis jobs.
+    Used by the landing page metrics bar.
+    """
+    all_jobs = orchestrator.list_jobs(limit=1000)
+    total_projects = len(all_jobs)
+    awaiting_review = sum(1 for j in all_jobs if j.get("status") == "AWAITING_REVIEW")
+    approved = sum(1 for j in all_jobs if j.get("status") == "APPROVED")
+
+    # For mapping counts and scope reduction we need to load full jobs
+    total_mappings = 0
+    scope_reductions: list[float] = []
+    total_pattern_groups = 0
+
+    for row in all_jobs:
+        job = orchestrator.get_job(row["job_id"])
+        if job is None:
+            continue
+        s = job.strategy.summary if job.strategy else None
+        if s:
+            total_mappings += s.total_mappings
+            if s.scope_reduction_pct:
+                scope_reductions.append(s.scope_reduction_pct)
+            total_pattern_groups += s.pattern_groups
+
+    avg_scope_reduction = (
+        round(sum(scope_reductions) / len(scope_reductions), 1)
+        if scope_reductions else 0.0
+    )
+
+    return {
+        "total_projects": total_projects,
+        "total_mappings": total_mappings,
+        "avg_scope_reduction": avg_scope_reduction,
+        "awaiting_review": awaiting_review,
+        "approved": approved,
+        "total_pattern_groups": total_pattern_groups,
+    }
+
+
+# ---------------------------------------------------------------------------
+# In-app notifications
+# ---------------------------------------------------------------------------
+
+@app.get("/api/notifications")
+def get_notifications(limit: int = Query(default=20, ge=1, le=100)):
+    """Return the most recent in-app notifications, newest first."""
+    return db.get_notifications(limit=limit)
+
+
+# ---------------------------------------------------------------------------
+# System status & demo
+# ---------------------------------------------------------------------------
+
+@app.get("/api/system/status")
+def system_status():
+    """Return system capability flags — used by the UI to show/hide features."""
+    return {
+        "ai_enabled": bool(settings.anthropic_api_key),
+        "version": "1.8.2",
+    }
+
+
+@app.get("/api/demo/download")
+def download_demo_zip():
+    """Serve the bundled ACME DW demo ZIP (10 synthetic mappings)."""
+    demo_path = _FRONTEND_DIR / "demo" / "acme_dw_demo.zip"
+    if not demo_path.exists():
+        raise HTTPException(status_code=404, detail="Demo file not found")
+    return FileResponse(
+        demo_path,
+        media_type="application/zip",
+        filename="acme_dw_demo.zip",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Frontend
 # ---------------------------------------------------------------------------
 
@@ -1019,188 +1095,3 @@ if __name__ == "__main__":
         reload=True,
         log_level=settings.log_level.lower(),
     )
-
-
-# ---------------------------------------------------------------------------
-# v1.7 Persona-Aware Reports
-#
-# Architecture: each report type has a private helper (_executive_pdf_response,
-# etc.) that accepts an already-validated job + current_user and returns a
-# StreamingResponse.  Both the typed FastAPI endpoint (with its Depends role
-# guard) AND the generic router call the same helper.  This means the Depends
-# on each typed endpoint remain meaningful and the router never calls a
-# function whose declared role guard would be bypassed.
-# ---------------------------------------------------------------------------
-
-# Role map used by both the typed endpoints and the router to stay in sync.
-_REPORT_ROLE_MAP: dict[str, set["UserRole"]] = {
-    "executive": {UserRole.TECH_LEAD, UserRole.MANAGER},
-    "developer": {UserRole.TECH_LEAD, UserRole.DEVELOPER},
-    "portfolio": {UserRole.TECH_LEAD, UserRole.ANALYST},
-    "techlead":  {UserRole.TECH_LEAD},
-}
-
-# Reports that require a job_id query parameter.
-_REPORT_REQUIRES_JOB_ID = {"executive", "developer", "techlead"}
-
-
-def _executive_pdf_response(job_id: str, current_user: UserPublic) -> StreamingResponse:
-    """Core logic for the executive PDF — called by endpoint and router."""
-    job = orchestrator.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-
-    from app.backend.agents.executive_pdf import generate_executive_pdf  # noqa: PLC0415
-
-    buf = generate_executive_pdf(job)
-    filename = f"{job.project_name}_executive_summary.pdf"
-    return StreamingResponse(
-        buf,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
-def _developer_sheet_response(job_id: str, current_user: UserPublic) -> StreamingResponse:
-    """Core logic for the developer assignment sheet — called by endpoint and router."""
-    job = orchestrator.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-
-    from app.backend.agents.assignment_sheet import generate_assignment_sheet  # noqa: PLC0415
-
-    is_lead = current_user.role == UserRole.TECH_LEAD
-    buf = generate_assignment_sheet(
-        job,
-        viewer_username=current_user.username,
-        is_tech_lead=is_lead,
-    )
-    filename = (
-        f"{job.project_name}_assignments_all.xlsx"
-        if is_lead
-        else f"{job.project_name}_assignments_{current_user.username}.xlsx"
-    )
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
-def _portfolio_pdf_response(current_user: UserPublic) -> StreamingResponse:
-    """Core logic for the portfolio PDF — called by endpoint and router."""
-    from app.backend.agents.portfolio_pdf import generate_portfolio_pdf  # noqa: PLC0415
-    from datetime import datetime, timezone  # noqa: PLC0415
-
-    jobs = orchestrator.list_jobs()
-    buf = generate_portfolio_pdf(jobs)
-    now_tag = datetime.now(timezone.utc).strftime("%Y%m%d")
-    filename = f"migration_portfolio_{now_tag}.pdf"
-    return StreamingResponse(
-        buf,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
-def _techlead_pdf_response(job_id: str, current_user: UserPublic) -> StreamingResponse:
-    """Core logic for the tech-lead strategy PDF alias."""
-    job = orchestrator.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-    if job.strategy is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Strategy not yet generated. Job status: {job.status}",
-        )
-    from app.backend.agents.pdf_generator import generate_strategy_pdf  # noqa: PLC0415
-
-    buf = generate_strategy_pdf(job)
-    filename = f"{job.project_name}_strategy.pdf"
-    return StreamingResponse(
-        buf,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
-@app.get("/api/reports/executive")
-def get_executive_pdf(
-    job_id: str = Query(..., description="Job to report on"),
-    current_user: UserPublic = Depends(
-        require_role(UserRole.TECH_LEAD, UserRole.MANAGER)
-    ),
-):
-    """Executive Summary PDF — MANAGER and TECH_LEAD only."""
-    return _executive_pdf_response(job_id, current_user)
-
-
-@app.get("/api/reports/developer")
-def get_developer_assignment_sheet(
-    job_id: str = Query(..., description="Job to report on"),
-    current_user: UserPublic = Depends(
-        require_role(UserRole.TECH_LEAD, UserRole.DEVELOPER)
-    ),
-):
-    """Developer Assignment Sheet — DEVELOPER (own rows) and TECH_LEAD (all rows)."""
-    return _developer_sheet_response(job_id, current_user)
-
-
-@app.get("/api/reports/portfolio")
-def get_portfolio_pdf(
-    current_user: UserPublic = Depends(
-        require_role(UserRole.TECH_LEAD, UserRole.ANALYST)
-    ),
-):
-    """Portfolio PDF — ANALYST and TECH_LEAD only."""
-    return _portfolio_pdf_response(current_user)
-
-
-@app.get("/api/reports/{report_type}")
-def report_router(
-    report_type: str,
-    job_id: str | None = Query(default=None),
-    current_user: UserPublic = Depends(get_current_user),
-):
-    """
-    Generic report router — maps report_type to concrete report helpers.
-
-    Types recognised:
-      executive   → Executive Summary PDF  (MANAGER, TECH_LEAD)
-      developer   → Developer Assignment Sheet  (DEVELOPER, TECH_LEAD)
-      portfolio   → Portfolio PDF  (ANALYST, TECH_LEAD)
-      techlead    → Strategy PDF alias  (TECH_LEAD)
-
-    Unknown types return 400. Wrong role returns 403.
-    job_id is required for: executive, developer, techlead.
-    """
-    if report_type not in _REPORT_ROLE_MAP:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unknown report type '{report_type}'. "
-                   f"Valid types: {sorted(_REPORT_ROLE_MAP)}",
-        )
-
-    allowed = _REPORT_ROLE_MAP[report_type]
-    if current_user.role not in allowed:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Role {current_user.role.value} cannot access '{report_type}' reports.",
-        )
-
-    # Validate job_id presence before delegating
-    if report_type in _REPORT_REQUIRES_JOB_ID and job_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"job_id is required for '{report_type}' reports.",
-        )
-
-    # Delegate to typed helpers (Depends not re-invoked — role already checked above)
-    if report_type == "executive":
-        return _executive_pdf_response(job_id, current_user)
-    if report_type == "developer":
-        return _developer_sheet_response(job_id, current_user)
-    if report_type == "portfolio":
-        return _portfolio_pdf_response(current_user)
-    if report_type == "techlead":
-        return _techlead_pdf_response(job_id, current_user)

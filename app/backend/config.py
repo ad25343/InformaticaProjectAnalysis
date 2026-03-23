@@ -60,5 +60,23 @@ class Settings(BaseSettings):
     # --- Logging ------------------------------------------------------------
     log_level: str = "INFO"
 
+    # --- Auth ---------------------------------------------------------------
+    auth_enabled: bool = False
+    jwt_secret: str = "change-this-jwt-secret"
+
+    # --- v1.8 AI Feature Flags ----------------------------------------------
+    # Intelligence layer
+    ai_risk_analysis: bool = True         # semantic risk detection
+    ai_group_naming: bool = True          # human-readable group names
+    ai_effort_calibration: bool = True    # expression-aware effort calibration
+    ai_duplicate_detection: bool = True   # semantic duplicate detection
+    ai_anomaly_detection: bool = True     # statistical outlier detection
+    # Narrative layer
+    ai_reviewer_brief: bool = True        # pre-review AI summary for Tech Lead
+    ai_strategy_narrative: bool = True    # executive paragraph for Manager PDF
+    # Chat
+    chat_enabled: bool = True             # team chat against project strategy
+    chat_history_limit: int = 50          # max messages to include as context
+
 
 settings = Settings()

@@ -67,64 +67,6 @@ class TargetPlatform(str, enum.Enum):
     PYTHON = "python"     # Imperative — best for procedural/custom-logic mappings
 
 
-class UserRole(str, enum.Enum):
-    TECH_LEAD = "TECH_LEAD"   # Full access — analyse, review, override, approve, manage users
-    MANAGER   = "MANAGER"     # Read-only; download reports; cannot approve or override
-    DEVELOPER = "DEVELOPER"   # View assigned mappings; PATCH tracking for own mappings
-    ANALYST   = "ANALYST"     # All GET endpoints; pattern library; portfolio view
-
-
-# ---------------------------------------------------------------------------
-# Auth / User Models
-# ---------------------------------------------------------------------------
-
-class User(BaseModel):
-    """Persisted user record (never returned with password_hash)."""
-    user_id: str
-    username: str                   # Unique, case-insensitive (stored lower-case)
-    password_hash: str = ""         # bcrypt; excluded from API responses via alias
-    role: UserRole = UserRole.ANALYST
-    display_name: str = ""
-    is_active: bool = True
-    created_at: str = ""
-    last_login_at: str = ""
-
-
-class UserPublic(BaseModel):
-    """Safe subset of User for API responses — no password_hash."""
-    user_id: str
-    username: str
-    role: UserRole
-    display_name: str
-    is_active: bool
-    created_at: str
-    last_login_at: str
-
-
-class LoginRequest(BaseModel):
-    username: str
-    password: str
-
-
-class LoginResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user: UserPublic
-
-
-class CreateUserRequest(BaseModel):
-    username: str
-    password: str
-    role: UserRole = UserRole.ANALYST
-    display_name: str = ""
-
-
-class UpdateUserRequest(BaseModel):
-    role: UserRole | None = None
-    display_name: str | None = None
-    is_active: bool | None = None
-
-
 # ---------------------------------------------------------------------------
 # Mapping Parse Models
 # ---------------------------------------------------------------------------
@@ -262,6 +204,10 @@ class MappingParseResult(BaseModel):
     # AI-enriched fields (populated by AI agents if enabled)
     expression_classifications: dict[str, str] = Field(default_factory=dict)
     sql_interpretations: dict[str, dict] = Field(default_factory=dict)
+    # v1.8 AI fields
+    ai_risk_flags: list[str] = Field(default_factory=list)       # semantic risks from risk_analyst
+    likely_duplicate_of: str | None = None                        # duplicate_detector match
+    anomaly_flags: list[str] = Field(default_factory=list)        # anomaly_detector signals
 
     @property
     def mapping_name(self) -> str:
@@ -354,14 +300,12 @@ class GroupMember(BaseModel):
     recommended_platform: TargetPlatform = TargetPlatform.DBT
     complexity_signals: list[str] = Field(default_factory=list)
     estimated_effort_hours: float = 0.0
-    # v1.6.1: DEVELOPER assignment
-    assignee: str = ""             # Username of the assigned developer (empty = unassigned)
-    assigned_at: str = ""          # ISO timestamp of last assignment
-
-
-class AssignmentRequest(BaseModel):
-    """Request body for PATCH /api/projects/{id}/mappings/{mapping}/assign."""
-    assignee: str  # Username to assign; empty string = unassign
+    # v1.6.1 developer assignment
+    assignee: str = ""
+    assigned_at: str = ""
+    # v1.8 AI fields
+    calibrated_effort_hours: float = 0.0   # effort_calibrator refined estimate
+    effort_rationale: str = ""              # one-line explanation of calibration
 
 
 class PatternGroup(BaseModel):
@@ -372,6 +316,9 @@ class PatternGroup(BaseModel):
     externalized_params: list[str] = Field(default_factory=list)
     template_hints: str = ""
     notes: list[dict] = Field(default_factory=list)
+    # v1.8 AI fields
+    ai_name: str = ""            # group_namer human-readable business name
+    ai_description: str = ""     # one-sentence business description of what the group does
 
     @property
     def member_count(self) -> int:
@@ -661,6 +608,10 @@ class AnalysisJob(BaseModel):
     reconciliation_results: list[ReconciliationResult] = Field(default_factory=list)
     # v1.3+
     workflow_parse_results: list[WorkflowParseResult] = Field(default_factory=list)
+    # v1.8 AI Intelligence fields
+    reviewer_brief: str | None = None          # AI-generated review summary (pre-PENDING_REVIEW)
+    strategy_narrative: str | None = None      # AI executive paragraph for PDFs
+    anomaly_report: list[dict] = Field(default_factory=list)  # anomaly_detector findings
 
 
 # ---------------------------------------------------------------------------
@@ -685,3 +636,35 @@ class GroupNoteRequest(BaseModel):
     """POST body for /api/projects/{job_id}/groups/{group_id}/notes"""
     note: str
     reviewer_name: str
+
+
+# ---------------------------------------------------------------------------
+# v1.8 Chat Models
+# ---------------------------------------------------------------------------
+
+class ChatMessage(BaseModel):
+    """A single turn in a project-scoped team chat session."""
+    message_id: str
+    job_id: str
+    username: str               # "assistant" for AI responses
+    role: str                   # "user" | "assistant"
+    content: str
+    created_at: str
+
+
+class ChatRequest(BaseModel):
+    """POST body for /api/projects/{job_id}/chat"""
+    message: str
+
+
+class ChatResponse(BaseModel):
+    """Response from the chat endpoint."""
+    message_id: str
+    content: str
+    created_at: str
+
+
+class ReopenRequest(BaseModel):
+    """Request body for re-opening an approved job."""
+    reviewer_name: str = Field(..., min_length=1)
+    reason: str = Field(default="")

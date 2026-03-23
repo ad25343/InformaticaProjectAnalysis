@@ -31,7 +31,7 @@ def test_full_pipeline_runs(orchestrator):
     job = orch.create_job_from_yaml(SAMPLE_YAML)
 
     # Override source location to local path
-    job.project_config.source.location = str(SAMPLE_DIR / "all_mappings")
+    job.project_config.source.location = str(SAMPLE_DIR)
     orch.update_job_config(job.job_id, job.project_config)
 
     orch.run_analysis(job.job_id)
@@ -49,7 +49,7 @@ def test_pipeline_parses_correct_count(orchestrator):
     """All 50 mapping XMLs must be parsed."""
     orch = orchestrator
     job = orch.create_job_from_yaml(SAMPLE_YAML)
-    job.project_config.source.location = str(SAMPLE_DIR / "all_mappings")
+    job.project_config.source.location = str(SAMPLE_DIR)
     orch.update_job_config(job.job_id, job.project_config)
 
     orch.run_analysis(job.job_id)
@@ -63,7 +63,7 @@ def test_pipeline_scope_reduction(orchestrator):
     """Scope reduction must be meaningful (> 50%)."""
     orch = orchestrator
     job = orch.create_job_from_yaml(SAMPLE_YAML)
-    job.project_config.source.location = str(SAMPLE_DIR / "all_mappings")
+    job.project_config.source.location = str(SAMPLE_DIR)
     orch.update_job_config(job.job_id, job.project_config)
 
     orch.run_analysis(job.job_id)
@@ -79,7 +79,7 @@ def test_review_approval_flow(orchestrator):
     """Submit APPROVED review, verify status transitions."""
     orch = orchestrator
     job = orch.create_job_from_yaml(SAMPLE_YAML)
-    job.project_config.source.location = str(SAMPLE_DIR / "all_mappings")
+    job.project_config.source.location = str(SAMPLE_DIR)
     orch.update_job_config(job.job_id, job.project_config)
 
     orch.run_analysis(job.job_id)
@@ -98,13 +98,13 @@ def test_parse_cache_hit_on_second_run(orchestrator):
 
     orch = orchestrator
     job1 = orch.create_job_from_yaml(SAMPLE_YAML)
-    job1.project_config.source.location = str(SAMPLE_DIR / "all_mappings")
+    job1.project_config.source.location = str(SAMPLE_DIR)
     orch.update_job_config(job1.job_id, job1.project_config)
     orch.run_analysis(job1.job_id)
 
     # Second run
     job2 = orch.create_job_from_yaml(SAMPLE_YAML)
-    job2.project_config.source.location = str(SAMPLE_DIR / "all_mappings")
+    job2.project_config.source.location = str(SAMPLE_DIR)
     orch.update_job_config(job2.job_id, job2.project_config)
     orch.run_analysis(job2.job_id)
 

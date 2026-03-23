@@ -7,64 +7,73 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            slate: {
+              950: '#020617',
+            }
+          },
+          fontFamily: {
+            mono: ['JetBrains Mono', 'Fira Code', 'monospace'],
+          }
+        }
+      }
+    }
+  </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/prop-types/15.8.1/prop-types.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.10.4/Recharts.min.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/vis-network@9.1.9/styles/vis-network.min.css" />
   <script src="https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"></script>
   <style>
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f1f5f9;
+    }
     .spinner { animation: spin 1s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    #vis-graph { width: 100%; height: 100%; }
+    #vis-graph { width: 100%; height: 100%; background: #0f172a; }
+    /* dot-grid pattern on page bg */
+    .dot-grid {
+      background-image: radial-gradient(circle, #334155 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+    /* glow hover effect on cards */
+    .card-hover:hover {
+      box-shadow: 0 0 0 1px #38bdf8, 0 4px 20px rgba(56,189,248,0.1);
+      transition: box-shadow 0.2s ease;
+    }
   </style>
 </head>
 <body>
   <div id="root"></div>
 
   <script type="text/babel">
-    const { useState, useEffect, useCallback, useRef } = React;
+    const { useState, useEffect, useCallback, useRef, useMemo } = React;
     const { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } = Recharts;
+    const ChartTooltipStyle = { backgroundColor: "#1e293b", border: "1px solid #334155", borderRadius: "8px", color: "#f1f5f9" };
 
     // ─── API helpers ────────────────────────────────────────
     const API = "/api";
-
-    function _authHeaders(includeContentType = true) {
-      const token = localStorage.getItem("ipa_token");
-      const h = {};
-      if (includeContentType) h["Content-Type"] = "application/json";
-      if (token) h["Authorization"] = `Bearer ${token}`;
-      return h;
-    }
-
-    function _handle401() { localStorage.removeItem("ipa_token"); window.location.reload(); }
-
     async function fetchJSON(path) {
-      const r = await fetch(`${API}${path}`, { headers: _authHeaders(false) });
-      if (r.status === 401) { _handle401(); return null; }
+      const r = await fetch(`${API}${path}`);
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
       return r.json();
     }
     async function postJSON(path, body) {
       const r = await fetch(`${API}${path}`, {
         method: "POST",
-        headers: _authHeaders(),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (r.status === 401) { _handle401(); return null; }
-      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-      return r.json();
-    }
-    async function patchJSON(path, body) {
-      const r = await fetch(`${API}${path}`, {
-        method: "PATCH",
-        headers: _authHeaders(),
-        body: JSON.stringify(body),
-      });
-      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-      return r.json();
-    }
-    async function deleteJSON(path) {
-      const r = await fetch(`${API}${path}`, { method: "DELETE", headers: _authHeaders(false) });
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
       return r.json();
     }
@@ -85,16 +94,43 @@
 
     // ─── Confidence / Tier badges ───────────────────────────
     const confStyles = {
-      HIGH: "bg-green-100 text-green-800 border-green-200",
-      MEDIUM: "bg-yellow-100 text-yellow-800 border-yellow-200",
-      LOW: "bg-red-100 text-red-800 border-red-200",
-      UNCLASSIFIED: "bg-gray-100 text-gray-600 border-gray-200",
+      HIGH: "bg-green-900/40 text-green-400 border-green-700",
+      MEDIUM: "bg-amber-900/40 text-amber-400 border-amber-700",
+      LOW: "bg-red-900/40 text-red-400 border-red-700",
+      UNCLASSIFIED: "bg-slate-700 text-slate-400 border-slate-600",
     };
     const Badge = ({ label, style }) => (
       <span className={`px-2 py-0.5 rounded-full text-xs font-medium border ${style}`}>{label}</span>
     );
     const ConfBadge = ({ level }) => <Badge label={level} style={confStyles[level] || confStyles.UNCLASSIFIED} />;
-    const tierStyles = { 1: "text-green-700 bg-green-50", 2: "text-amber-700 bg-amber-50", 3: "text-red-700 bg-red-50" };
+    const tierStyles = { 1: "text-green-400 bg-green-900/20", 2: "text-amber-400 bg-amber-900/20", 3: "text-red-400 bg-red-900/20" };
+
+    // T-shirt effort sizing
+    const tShirt = (hours) => {
+      if (!hours || hours <= 0) return { label: "S", color: "text-green-400 bg-green-900/20 border-green-700", tip: "< 2 dev-days" };
+      if (hours < 16)  return { label: "S",  color: "text-green-400 bg-green-900/20 border-green-700",  tip: "< 2 dev-days" };
+      if (hours < 40)  return { label: "M",  color: "text-amber-400 bg-amber-900/20 border-amber-700",  tip: "2–5 dev-days" };
+      if (hours < 80)  return { label: "L",  color: "text-orange-400 bg-orange-900/20 border-orange-700", tip: "1–2 weeks" };
+      return              { label: "XL", color: "text-red-400 bg-red-900/20 border-red-700",     tip: "needs scoping" };
+    };
+    const TShirtBadge = ({ hours }) => {
+      const t = tShirt(hours);
+      return <span className={`px-2 py-0.5 rounded border text-xs font-bold ${t.color}`} title={t.tip}>{t.label}</span>;
+    };
+    // Confidence reason builder (pure data, no API call)
+    const confReasons = (group) => {
+      const members = group.members || [];
+      const reasons = [];
+      if (members.length < 3) reasons.push(`Only ${members.length} member${members.length !== 1 ? "s" : ""} — small group, pattern may not hold`);
+      const tiers = [...new Set(members.map(m => m.variation_tier).filter(Boolean))];
+      if (tiers.length > 1) reasons.push(`Mixed variation tiers (${tiers.map(t => "Tier " + t).join(", ")}) — members may not be equivalent`);
+      const riskCount = members.filter(m => (m.ai_risk_flags || []).length > 0).length;
+      if (riskCount > 0) reasons.push(`${riskCount} member${riskCount !== 1 ? "s" : ""} ${riskCount !== 1 ? "have" : "has"} AI risk flags — complexity not fully captured by spine`);
+      const lowCount = members.filter(m => (m.confidence || "").toUpperCase() === "LOW").length;
+      if (lowCount > 0 && (group.overall_confidence || "").toUpperCase() !== "LOW") reasons.push(`${lowCount} LOW-confidence member${lowCount !== 1 ? "s" : ""} within group`);
+      if (reasons.length === 0) reasons.push("Strong spine match across all members");
+      return reasons;
+    };
 
     // ─── Spine visualization ────────────────────────────────
     const SpineViz = ({ spine }) => {
@@ -104,8 +140,8 @@
         <div className="flex items-center gap-1.5 flex-wrap">
           {parts.map((step, i) => (
             <React.Fragment key={i}>
-              <span className="px-2.5 py-1 bg-blue-50 text-blue-700 text-xs font-mono rounded border border-blue-100">{step}</span>
-              {i < parts.length - 1 && <span className="text-gray-300">→</span>}
+              <span className="px-2.5 py-1 bg-sky-900/30 text-sky-300 text-xs font-mono rounded border border-sky-800">{step}</span>
+              {i < parts.length - 1 && <span className="text-slate-600">→</span>}
             </React.Fragment>
           ))}
         </div>
@@ -113,91 +149,376 @@
     };
 
     // ─── Start Analysis Panel ───────────────────────────────
-    function StartPanel({ onJobStarted, onJobSelected, currentUser, onLogout, onUserMgmt }) {
+    function StartPanel({ onJobStarted, onJobSelected }) {
       const [configPath, setConfigPath] = useState("");
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState(null);
+      const [stats, setStats] = useState(null);
+      const [jobs, setJobs] = useState(null);
+      const [dragging, setDragging] = useState(false);
+      const [showYaml, setShowYaml] = useState(false);
+      const [notifications, setNotifications] = useState([]);
+      const [notifOpen, setNotifOpen] = useState(false);
+      const [readIds, setReadIds] = useState(() => {
+        try { return new Set(JSON.parse(localStorage.getItem("readNotifs") || "[]")); }
+        catch { return new Set(); }
+      });
+      const fileRef = useRef(null);
+      const jobsRef = useRef(null);
+      const [statusFilter, setStatusFilter] = useState(null);
+
+      useEffect(() => {
+        fetchJSON("/stats").then(setStats).catch(() => {});
+        fetchJSON("/projects").then(setJobs).catch(() => setJobs([]));
+        const poll = () => fetchJSON("/notifications").then(setNotifications).catch(() => {});
+        poll();
+        const id = setInterval(poll, 30000);
+        return () => clearInterval(id);
+      }, []);
+
+      const unreadCount = notifications.filter(n => !readIds.has(n.notif_id)).length;
+      const markAllRead = () => {
+        const all = new Set([...readIds, ...notifications.map(n => n.notif_id)]);
+        setReadIds(all);
+        localStorage.setItem("readNotifs", JSON.stringify([...all]));
+      };
 
       const start = async () => {
         if (!configPath.trim()) return;
-        setLoading(true);
-        setError(null);
+        setLoading(true); setError(null);
         try {
           const job = await postJSON("/projects/folder", { config_path: configPath.trim() });
           onJobStarted(job.job_id);
-        } catch (e) {
-          setError(e.message);
-        } finally {
-          setLoading(false);
-        }
+        } catch (e) { setError(e.message); }
+        finally { setLoading(false); }
       };
 
+      const uploadZip = async (file) => {
+        if (!file || !file.name.endsWith(".zip")) { setError("Please drop a .zip file of Informatica XMLs"); return; }
+        setLoading(true); setError(null);
+        try {
+          const fd = new FormData();
+          fd.append("file", file);
+          fd.append("project_name", file.name.replace(".zip", ""));
+          const r = await fetch(`${API}/projects/zip`, { method: "POST", body: fd });
+          if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+          const job = await r.json();
+          onJobStarted(job.job_id);
+        } catch (e) { setError(e.message); }
+        finally { setLoading(false); }
+      };
+
+      const onDrop = (e) => { e.preventDefault(); setDragging(false); const f = e.dataTransfer.files[0]; if (f) uploadZip(f); };
+
+      const YAML_EXAMPLE = `project:
+  name: "My Migration Project"
+  programme: "DataMigration-2026"
+
+source:
+  type: folder
+  location: /path/to/informatica/xmls
+  include_globs:
+    - "**/*.xml"
+
+settings:
+  ai_risk_analysis: true
+  detect_duplicates: true
+  name_groups: true
+  detect_anomalies: true
+  generate_reviewer_brief: true
+  chat_enabled: true`;
+
+      const allJobs = jobs || [];
+      const filteredJobs = statusFilter ? allJobs.filter(j => j.status === statusFilter) : allJobs;
+      const awaitingJobs = statusFilter ? [] : filteredJobs.filter(j => j.status === "AWAITING_REVIEW");
+      const otherJobs = statusFilter ? filteredJobs : filteredJobs.filter(j => j.status !== "AWAITING_REVIEW");
+      const hasJobs = allJobs.length > 0;
+
       return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-          <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-8 max-w-lg w-full">
-            <div className="flex items-start justify-between mb-6">
-              <div>
-                <h1 className="text-xl font-semibold text-gray-900">InformaticaProjectAnalysis</h1>
-                <p className="text-sm text-gray-500 mt-1">Pre-conversion analysis for Informatica → open code</p>
-              </div>
-              {currentUser && (
-                <div className="text-right text-xs text-gray-500 space-y-1">
-                  <div className="font-medium text-gray-700">{currentUser.display_name || currentUser.username}</div>
-                  <div className="bg-purple-100 text-purple-700 px-2 py-0.5 rounded inline-block">{currentUser.role}</div>
-                  <div className="flex gap-2 justify-end mt-1">
-                    {currentUser.role === "TECH_LEAD" && onUserMgmt && (
-                      <button onClick={onUserMgmt} className="text-blue-500 hover:text-blue-700">Users</button>
-                    )}
-                    {onLogout && <button onClick={onLogout} className="text-red-400 hover:text-red-600">Sign out</button>}
+        <div className="min-h-screen bg-slate-900 dot-grid">
+          {/* Header */}
+          <header className="border-b border-slate-700 bg-slate-900/80 backdrop-blur px-8 py-4 flex items-center justify-between">
+            <div>
+              <h1 className="text-xl font-bold text-sky-400 font-mono">InformaticaProjectAnalysis</h1>
+              <p className="text-xs text-slate-500 mt-0.5">Pre-conversion analysis · Informatica → cloud-native</p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-slate-600 font-mono">v1.8.3</span>
+              <div className="relative">
+                <button onClick={() => { setNotifOpen(o => !o); if (!notifOpen) markAllRead(); }}
+                  className="relative p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-700 transition-colors">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
+                      d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+                  </svg>
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-0.5 flex items-center justify-center rounded-full bg-sky-500 text-white text-[10px] font-bold leading-none">
+                      {unreadCount > 9 ? "9+" : unreadCount}
+                    </span>
+                  )}
+                </button>
+                {notifOpen && (
+                  <div className="absolute right-0 top-10 w-80 bg-slate-800 border border-slate-600 rounded-xl shadow-2xl z-50 overflow-hidden">
+                    <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-700">
+                      <span className="text-sm font-semibold text-slate-200">Notifications</span>
+                      <button onClick={() => setNotifOpen(false)} className="text-slate-500 hover:text-slate-300 text-lg leading-none">×</button>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto">
+                      {notifications.length === 0 ? (
+                        <p className="text-slate-500 text-sm text-center py-8">No notifications yet</p>
+                      ) : notifications.map(n => {
+                        const icon = n.event === "analysis_complete" ? "🔔"
+                          : n.event === "review_approved" ? "✅"
+                          : n.event === "review_reopened" ? "🔄" : "📋";
+                        const ago = (() => {
+                          const d = Math.floor((Date.now() - new Date(n.created_at)) / 1000);
+                          if (d < 60) return "just now";
+                          if (d < 3600) return `${Math.floor(d/60)}m ago`;
+                          if (d < 86400) return `${Math.floor(d/3600)}h ago`;
+                          return `${Math.floor(d/86400)}d ago`;
+                        })();
+                        return (
+                          <div key={n.notif_id}
+                            className="px-4 py-3 border-b border-slate-700/50 hover:bg-slate-700/40 cursor-pointer"
+                            onClick={() => { onJobSelected(n.job_id); setNotifOpen(false); }}>
+                            <div className="flex gap-2">
+                              <span className="text-base mt-0.5">{icon}</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-sm font-medium text-slate-200 truncate">{n.title}</p>
+                                <p className="text-xs text-slate-400 mt-0.5">{n.body}</p>
+                                <p className="text-xs text-slate-600 mt-1">{ago}</p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
+                )}
+              </div>
+            </div>
+          </header>
+
+          <div className="max-w-6xl mx-auto px-8 py-8">
+
+            {/* ── Metrics bar ── */}
+            {stats && (
+              <div className="grid grid-cols-5 gap-4 mb-8">
+                {[
+                  { label: "Projects Analyzed", value: stats.total_projects, color: "text-slate-100", filter: null, hint: "show all ↓" },
+                  { label: "Total Mappings", value: stats.total_mappings.toLocaleString(), color: "text-sky-400", filter: null, hint: "show all ↓" },
+                  { label: "Reusable Patterns", value: stats.total_pattern_groups, subLabel: `${stats.avg_scope_reduction}% of mappings covered`, color: "text-green-400", highlight: true, filter: null, hint: "pattern groups found ↓" },
+                  { label: "Awaiting Review", value: stats.awaiting_review, color: stats.awaiting_review > 0 ? "text-amber-400" : "text-slate-400", pulse: stats.awaiting_review > 0, filter: "AWAITING_REVIEW", hint: "filter ↓" },
+                  { label: "Approved Strategies", value: stats.approved, color: "text-green-400", filter: "APPROVED", hint: "filter ↓" },
+                ].map((m, i) => (
+                  <div key={i} onClick={() => {
+                    setStatusFilter(prev => (m.filter && prev === m.filter) ? null : m.filter);
+                    jobsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }} className={`bg-slate-800 rounded-lg border ${m.highlight ? "border-green-700/50" : "border-slate-700"} p-4 card-hover cursor-pointer transition-all hover:border-sky-600 hover:bg-slate-700/60 ${statusFilter === m.filter && m.filter ? "ring-1 ring-sky-500 border-sky-600" : ""}`}>
+                    <p className="text-xs text-slate-400 uppercase tracking-wide">{m.label}</p>
+                    <p className={`text-2xl font-bold mt-1 ${m.color} flex items-center gap-2`}>
+                      {m.value}
+                      {m.pulse && <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />}
+                    </p>
+                    {m.subLabel && <p className="text-xs text-green-600 mt-0.5 font-medium">{m.subLabel}</p>}
+                    <p className="text-xs text-slate-600 mt-1">{m.hint}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-8">
+              {/* ── Left: Start Analysis ── */}
+              <div>
+                <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-widest mb-4 font-mono">Start New Analysis</h2>
+
+                {/* ZIP drop zone */}
+                <div
+                  onDrop={onDrop}
+                  onDragOver={e => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onClick={() => fileRef.current?.click()}
+                  className={`rounded-xl border-2 border-dashed p-8 text-center cursor-pointer transition-all mb-4 ${
+                    dragging ? "border-sky-400 bg-sky-900/20" : "border-slate-600 hover:border-sky-600 hover:bg-slate-800/60"
+                  }`}
+                >
+                  <input ref={fileRef} type="file" accept=".zip" className="hidden" onChange={e => uploadZip(e.target.files[0])} />
+                  <div className="text-3xl mb-2">📦</div>
+                  <p className="text-sm font-medium text-slate-300">Drop a ZIP of Informatica XMLs</p>
+                  <p className="text-xs text-slate-500 mt-1">or click to browse · auto-configured</p>
                 </div>
-              )}
-            </div>
 
-            <label className="block text-sm font-medium text-gray-700 mb-1">Project Config Path</label>
-            <div className="flex gap-2 mb-4">
-              <input
-                type="text"
-                value={configPath}
-                onChange={e => setConfigPath(e.target.value)}
-                placeholder="/path/to/project.yaml"
-                className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                onKeyDown={e => e.key === "Enter" && start()}
-              />
-              <button
-                onClick={start}
-                disabled={loading || !configPath.trim()}
-                className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50"
-              >
-                {loading ? <span className="spinner inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" /> : <PlayIcon className="w-4 h-4" />}
-                Analyze
-              </button>
-            </div>
+                {/* Demo download */}
+                <div className="flex items-center gap-2 mb-3 p-3 bg-slate-800/60 rounded-lg border border-slate-700/60">
+                  <span className="text-sky-400 text-lg">🎯</span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-medium text-slate-300">No real data? Try the demo project</p>
+                    <p className="text-xs text-slate-500 mt-0.5">10 synthetic mappings — SIMPLE, MEDIUM, HIGH (SCD2, multi-source, custom TX)</p>
+                  </div>
+                  <a href="/api/demo/download" download="acme_dw_demo.zip"
+                    className="flex-shrink-0 px-3 py-1.5 text-xs font-medium text-sky-400 border border-sky-600/50 rounded-md hover:bg-sky-900/30 transition-colors whitespace-nowrap">
+                    ↓ Download demo ZIP
+                  </a>
+                </div>
 
-            {error && <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded">{error}</p>}
+                <div className="flex items-center gap-3 my-3">
+                  <div className="flex-1 h-px bg-slate-700" />
+                  <span className="text-xs text-slate-500">or use a config file</span>
+                  <div className="flex-1 h-px bg-slate-700" />
+                </div>
 
-            <div className="border-t border-gray-100 pt-4 mt-4">
-              <p className="text-xs text-gray-400">Or select a previous analysis:</p>
-              <JobList onSelect={onJobSelected || onJobStarted} />
+                {/* Config path */}
+                <div className="flex gap-2 mb-2">
+                  <input type="text" value={configPath} onChange={e => setConfigPath(e.target.value)}
+                    placeholder="/path/to/project.yaml"
+                    className="flex-1 px-3 py-2 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none font-mono"
+                    onKeyDown={e => e.key === "Enter" && start()} />
+                  <button onClick={start} disabled={loading || !configPath.trim()}
+                    className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-sky-500 rounded-md hover:bg-sky-600 disabled:opacity-50">
+                    {loading ? <span className="spinner inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" /> : <PlayIcon className="w-4 h-4" />}
+                    Analyze
+                  </button>
+                </div>
+
+                <button onClick={() => setShowYaml(s => !s)} className="text-xs text-sky-500 hover:text-sky-400 mb-3">
+                  {showYaml ? "▲ Hide" : "▶ Show"} example config YAML
+                </button>
+                {showYaml && (
+                  <div className="relative mb-4">
+                    <pre className="bg-slate-900 border border-slate-700 rounded-lg p-4 text-xs font-mono text-green-400 overflow-x-auto leading-relaxed">{YAML_EXAMPLE}</pre>
+                    <button onClick={() => navigator.clipboard.writeText(YAML_EXAMPLE)}
+                      className="absolute top-2 right-2 px-2 py-1 text-xs bg-slate-700 text-slate-300 rounded hover:bg-slate-600">Copy</button>
+                  </div>
+                )}
+
+                {error && <p className="text-sm text-red-400 bg-red-900/20 px-3 py-2 rounded mt-2">{error}</p>}
+
+                {/* Empty state guide */}
+                {jobs !== null && !hasJobs && (
+                  <div className="mt-6 bg-slate-800 rounded-lg border border-slate-700 p-5">
+                    <p className="text-xs text-slate-400 uppercase tracking-widest mb-4 font-mono">Quick Start</p>
+                    <div className="space-y-3">
+                      {[
+                        ["① Create config", "Point a YAML at your Informatica XML folder (or just drop a ZIP above)"],
+                        ["② Run analysis", "Enter the path and click Analyze — takes 1–3 min"],
+                        ["③ Review & export", "Tech Lead approves the strategy, then download PDF / Excel / JSON"],
+                      ].map(([step, desc], i) => (
+                        <div key={i} className="flex gap-3">
+                          <span className="flex-shrink-0 text-sky-400 font-mono text-sm font-bold">{step.split(" ")[0]}</span>
+                          <div>
+                            <p className="text-sm font-medium text-slate-300">{step.slice(step.indexOf(" ") + 1)}</p>
+                            <p className="text-xs text-slate-500">{desc}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* ── Right: Recent Jobs ── */}
+              <div ref={jobsRef}>
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-widest font-mono">
+                    Recent Analyses
+                    {jobs !== null && <span className="text-slate-500 font-normal ml-2">({filteredJobs.length}{statusFilter ? ` of ${allJobs.length}` : ""})</span>}
+                  </h2>
+                  {statusFilter && (
+                    <button onClick={() => setStatusFilter(null)} className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1">
+                      <span className="px-1.5 py-0.5 bg-sky-900/40 rounded border border-sky-700">{statusFilter.replace("_", " ")}</span>
+                      <span>✕ clear</span>
+                    </button>
+                  )}
+                </div>
+
+                {jobs === null && <div className="text-slate-500 text-sm">Loading…</div>}
+                {jobs !== null && jobs.length === 0 && (
+                  <p className="text-xs text-slate-600">No analyses yet. Start one on the left.</p>
+                )}
+
+                {/* AWAITING REVIEW — floated to top */}
+                {awaitingJobs.length > 0 && (
+                  <div className="mb-3 space-y-2">
+                    <p className="text-xs text-amber-400 font-mono uppercase tracking-widest">⚡ Needs Review</p>
+                    {awaitingJobs.map(j => (
+                      <JobCard key={j.job_id} job={j} onSelect={onJobSelected || onJobStarted}
+                        onDelete={id => setJobs(prev => prev.filter(x => x.job_id !== id))} urgent />
+                    ))}
+                  </div>
+                )}
+
+                {/* Other jobs */}
+                <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+                  {otherJobs.map(j => (
+                    <JobCard key={j.job_id} job={j} onSelect={onJobSelected || onJobStarted}
+                      onDelete={id => setJobs(prev => prev.filter(x => x.job_id !== id))} />
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </div>
       );
     }
 
-    function JobList({ onSelect }) {
-      const [jobs, setJobs] = useState([]);
-      useEffect(() => { fetchJSON("/projects").then(setJobs).catch(() => {}); }, []);
-      if (jobs.length === 0) return <p className="text-xs text-gray-300 mt-2">No previous analyses found.</p>;
+    function JobCard({ job, onSelect, onDelete, urgent }) {
+      const statusColors = {
+        APPROVED: "text-green-400 bg-green-900/20 border-green-700",
+        AWAITING_REVIEW: "text-amber-400 bg-amber-900/20 border-amber-700",
+        RUNNING: "text-sky-400 bg-sky-900/20 border-sky-700",
+        FAILED: "text-red-400 bg-red-900/20 border-red-700",
+      };
+      const statusLabel = {
+        APPROVED: "✓ Approved",
+        AWAITING_REVIEW: "⚡ Awaiting Review",
+        RUNNING: "⟳ Running",
+        FAILED: "✗ Failed",
+      };
+      const borderClass = urgent ? "border-amber-700/50" : "border-slate-700";
+      const timeAgo = (ts) => {
+        if (!ts) return "";
+        const diff = (Date.now() - new Date(ts).getTime()) / 1000;
+        if (diff < 60) return "just now";
+        if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+        if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+        return `${Math.floor(diff / 86400)}d ago`;
+      };
       return (
-        <div className="mt-2 space-y-1">
-          {jobs.map(j => (
-            <button key={j.job_id} onClick={() => onSelect(j.job_id)}
-              className="w-full text-left px-3 py-2 text-xs bg-gray-50 rounded border border-gray-100 hover:bg-blue-50">
-              <span className="font-medium text-gray-700">{j.project_name}</span>
-              <span className="text-gray-400 ml-2">{j.status}</span>
+        <div className={`bg-slate-800 rounded-lg border ${borderClass} p-4 card-hover`}>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-slate-100 truncate">{job.project_name}</p>
+              <p className="text-xs text-slate-500 mt-0.5">{timeAgo(job.updated_at || job.created_at)}</p>
+            </div>
+            <span className={`flex-shrink-0 px-2 py-0.5 rounded border text-xs font-medium ${statusColors[job.status] || "text-slate-400 border-slate-600"}`}>
+              {statusLabel[job.status] || job.status}
+            </span>
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button onClick={() => onSelect(job.job_id)}
+              className={`flex-1 py-1.5 text-xs font-medium rounded transition-colors ${
+                urgent
+                  ? "bg-amber-500 text-white hover:bg-amber-600"
+                  : "bg-slate-700 text-slate-300 hover:bg-slate-600"
+              }`}>
+              {urgent ? "Review now →" : "Open"}
             </button>
-          ))}
+            {onDelete && (
+              <button
+                onClick={e => {
+                  e.stopPropagation();
+                  if (window.confirm(`Delete "${job.project_name}"?\n\nThis cannot be undone.`)) {
+                    fetch(`/api/projects/${job.job_id}`, { method: "DELETE" })
+                      .then(r => r.ok ? onDelete(job.job_id) : alert("Delete failed"))
+                      .catch(() => alert("Delete failed"));
+                  }
+                }}
+                title="Delete this analysis"
+                className="px-2 py-1.5 text-xs rounded bg-slate-700 text-slate-500 hover:bg-red-900/50 hover:text-red-400 transition-colors border border-transparent hover:border-red-800">
+                🗑
+              </button>
+            )}
+          </div>
         </div>
       );
     }
@@ -210,25 +531,25 @@
       const step = progress ? (progress.step || "") : "";
       const phase = progress ? (progress.phase || 0) : 0;
       return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-          <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-8 max-w-lg w-full">
+        <div className="min-h-screen bg-slate-900 dot-grid flex items-center justify-center">
+          <div className="bg-slate-800 rounded-xl border border-slate-700 shadow-sm p-8 max-w-lg w-full">
             <div className="text-center mb-6">
-              <h2 className="text-lg font-semibold text-gray-900">Analyzing Project</h2>
-              <p className="text-sm text-gray-500 mt-1">{msg}</p>
+              <h2 className="text-lg font-semibold text-slate-100">Analyzing Project</h2>
+              <p className="text-sm text-slate-400 mt-1">{msg}</p>
             </div>
-            <div className="w-full bg-gray-100 rounded-full h-2.5 mb-3">
+            <div className="w-full bg-slate-700 rounded-full h-2.5 mb-3">
               <div
-                className="bg-blue-600 h-2.5 rounded-full transition-all duration-500"
-                style={{ width: `${pct}%` }}
+                className="h-2.5 rounded-full transition-all duration-500"
+                style={{ width: `${pct}%`, background: "linear-gradient(to right, #0ea5e9, #818cf8)" }}
               />
             </div>
-            <div className="flex justify-between text-xs text-gray-400">
+            <div className="flex justify-between text-xs text-slate-500">
               <span>{phase > 0 ? `Phase ${phase}: ${PHASE_LABELS[phase] || step}` : step}</span>
               <span>{pct}%</span>
             </div>
             {pct < 100 && (
               <div className="flex justify-center mt-6">
-                <span className="spinner inline-block w-5 h-5 border-2 border-blue-200 border-t-blue-600 rounded-full" />
+                <span className="spinner inline-block w-5 h-5 border-2 border-slate-600 border-t-sky-400 rounded-full" />
               </div>
             )}
           </div>
@@ -238,13 +559,13 @@
 
     // ─── Dashboard View ─────────────────────────────────────
     function Dashboard({ strategy, graph, groups, jobId, jobStatus, onReviewSubmitted }) {
-      if (!strategy) return <div className="p-6 text-gray-400">Loading strategy...</div>;
+      if (!strategy) return <div className="p-6 text-slate-500">Loading strategy...</div>;
       const s = strategy.summary;
 
       const complexityData = [
-        { tier: "Simple", count: Math.round(s.total_mappings * 0.3), fill: "#22c55e" },
-        { tier: "Medium", count: Math.round(s.total_mappings * 0.4), fill: "#f59e0b" },
-        { tier: "Complex", count: Math.round(s.total_mappings * 0.3), fill: "#ef4444" },
+        { tier: "Simple", count: Math.round(s.total_mappings * 0.3), fill: "#4ade80" },
+        { tier: "Medium", count: Math.round(s.total_mappings * 0.4), fill: "#fbbf24" },
+        { tier: "Complex", count: Math.round(s.total_mappings * 0.3), fill: "#f87171" },
       ];
 
       // Compute confidence distribution from groups
@@ -260,10 +581,10 @@
         confDist = { HIGH: Math.round(s.total_mappings * 0.7), MEDIUM: Math.round(s.total_mappings * 0.2), LOW: Math.round(s.total_mappings * 0.08), UNCLASSIFIED: Math.round(s.total_mappings * 0.02) };
       }
       const confData = [
-        { name: "HIGH", value: confDist.HIGH, color: "#22c55e" },
-        { name: "MEDIUM", value: confDist.MEDIUM, color: "#f59e0b" },
-        { name: "LOW", value: confDist.LOW, color: "#ef4444" },
-        { name: "UNCLASSIFIED", value: confDist.UNCLASSIFIED, color: "#94a3b8" },
+        { name: "HIGH", value: confDist.HIGH, color: "#4ade80" },
+        { name: "MEDIUM", value: confDist.MEDIUM, color: "#fbbf24" },
+        { name: "LOW", value: confDist.LOW, color: "#f87171" },
+        { name: "UNCLASSIFIED", value: confDist.UNCLASSIFIED, color: "#475569" },
       ].filter(d => d.value > 0);
 
       const execStages = (strategy.execution_order || []).length;
@@ -271,23 +592,23 @@
       return (
         <div className="p-6 max-w-7xl mx-auto">
           {/* Project header */}
-          <div className="bg-white rounded-lg border border-gray-200 p-5 mb-6">
+          <div className="bg-slate-800 rounded-lg border border-slate-700 p-5 mb-6">
             <div className="flex items-start justify-between">
               <div>
-                <h2 className="text-lg font-semibold text-gray-900">{strategy.project_name || "Analysis"}</h2>
-                <p className="text-sm text-gray-500 mt-1">Analysis completed · {s.total_mappings} mappings analyzed</p>
+                <h2 className="text-lg font-semibold text-slate-100">{strategy.project_name || "Analysis"}</h2>
+                <p className="text-sm text-slate-400 mt-1">Analysis completed · {s.total_mappings} mappings analyzed</p>
               </div>
               <div className="flex gap-2">
                 <a href={`/api/projects/${strategy.analysis_job_id}/strategy.json`} target="_blank"
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded-md hover:bg-gray-50">
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-400 bg-slate-800 border border-slate-700 rounded-md hover:bg-slate-700">
                   <DownloadIcon className="w-3.5 h-3.5" /> Strategy JSON
                 </a>
                 <a href={`/api/projects/${strategy.analysis_job_id}/strategy.xlsx`} target="_blank"
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded-md hover:bg-gray-50">
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-400 bg-slate-800 border border-slate-700 rounded-md hover:bg-slate-700">
                   <DownloadIcon className="w-3.5 h-3.5" /> Strategy Excel
                 </a>
                 <a href={`/api/projects/${strategy.analysis_job_id}/strategy.pdf`}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 border border-blue-600 rounded-md hover:bg-blue-700">
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-sky-500 border border-sky-500 rounded-md hover:bg-sky-600">
                   <DownloadIcon className="w-3.5 h-3.5" /> PDF Report
                 </a>
               </div>
@@ -295,41 +616,51 @@
           </div>
 
           {/* KPI cards */}
-          <div className="grid grid-cols-5 gap-4 mb-6">
-            <div className="bg-white rounded-lg border border-gray-200 p-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide">Total Mappings</p>
-              <p className="text-2xl font-bold text-gray-900 mt-1">{s.total_mappings}</p>
+          <div className="grid grid-cols-4 gap-4 mb-4">
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-4">
+              <p className="text-xs text-slate-400 uppercase tracking-wide">Total Mappings</p>
+              <p className="text-2xl font-bold text-slate-100 mt-1">{s.total_mappings}</p>
+              <p className="text-xs text-slate-500 mt-0.5">in this project</p>
             </div>
-            <div className="bg-white rounded-lg border border-gray-200 p-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide">Pattern Groups</p>
-              <p className="text-2xl font-bold text-blue-600 mt-1">{s.pattern_groups}</p>
+            <div className="bg-slate-800 rounded-lg border border-sky-800 p-4">
+              <p className="text-xs text-sky-400 uppercase tracking-wide">Reusable Patterns Found</p>
+              <p className="text-2xl font-bold text-sky-400 mt-1">{s.pattern_groups}</p>
+              <p className="text-xs text-slate-500 mt-0.5">covering {s.template_candidates} mappings — build once, apply many</p>
             </div>
-            <div className="bg-white rounded-lg border border-gray-200 p-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide">Template Candidates</p>
-              <p className="text-2xl font-bold text-green-600 mt-1">{s.template_candidates}</p>
-              <p className="text-xs text-gray-400 mt-0.5">across {s.pattern_groups} groups</p>
+            <div className="bg-slate-800 rounded-lg border border-amber-800 p-4">
+              <p className="text-xs text-amber-400 uppercase tracking-wide">Need Individual Design</p>
+              <p className="text-2xl font-bold text-amber-300 mt-1">{s.unique_mappings}</p>
+              <p className="text-xs text-slate-500 mt-0.5">no matching pattern — each needs its own conversion</p>
             </div>
-            <div className="bg-white rounded-lg border border-gray-200 p-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide">Unique Mappings</p>
-              <p className="text-2xl font-bold text-amber-600 mt-1">{s.unique_mappings}</p>
-              <p className="text-xs text-gray-400 mt-0.5">individual conversion</p>
+            <div className="bg-green-900/20 rounded-lg border border-green-700 p-4">
+              <p className="text-xs text-green-400 uppercase tracking-wide">Conversion Effort Saved</p>
+              <p className="text-2xl font-bold text-green-400 mt-1">{s.scope_reduction_pct}%</p>
+              <p className="text-xs text-green-500 mt-0.5">{s.total_mappings} mappings → {s.pattern_groups + s.unique_mappings} unique designs needed</p>
             </div>
-            <div className="bg-white rounded-lg border border-gray-200 p-4 bg-green-50 border-green-200">
-              <p className="text-xs text-green-700 uppercase tracking-wide">Scope Reduction</p>
-              <p className="text-2xl font-bold text-green-700 mt-1">{s.scope_reduction_pct}%</p>
-              <p className="text-xs text-green-600 mt-0.5">{s.total_mappings} → {s.pattern_groups + s.unique_mappings} outputs</p>
-            </div>
+          </div>
+
+          {/* Scope reduction explanation */}
+          <div className="bg-slate-800/50 border border-slate-700 rounded-lg px-4 py-3 mb-6 flex items-start gap-3">
+            <span className="text-green-400 text-lg mt-0.5">💡</span>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              <span className="text-slate-200 font-medium">How scope reduction works: </span>
+              Instead of converting all <span className="text-slate-200">{s.total_mappings} mappings</span> individually,
+              the analysis found <span className="text-sky-400">{s.pattern_groups} reusable pattern{s.pattern_groups !== 1 ? "s" : ""}</span> covering <span className="text-sky-400">{s.template_candidates} mappings</span>.
+              Each pattern is built once as a template, then applied to all mappings that share it.
+              Combined with <span className="text-amber-400">{s.unique_mappings} individually designed mapping{s.unique_mappings !== 1 ? "s" : ""}</span>,
+              you only need <span className="text-green-400 font-medium">{s.pattern_groups + s.unique_mappings} unique designs</span> instead of {s.total_mappings} — a <span className="text-green-400 font-medium">{s.scope_reduction_pct}% reduction</span> in conversion effort.
+            </p>
           </div>
 
           <div className="grid grid-cols-3 gap-6 mb-6">
             {/* Complexity */}
-            <div className="bg-white rounded-lg border border-gray-200 p-5">
-              <h3 className="text-sm font-medium text-gray-700 mb-4">Complexity Distribution</h3>
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-5">
+              <h3 className="text-sm font-medium text-slate-300 mb-4">Complexity Distribution</h3>
               <ResponsiveContainer width="100%" height={160}>
                 <BarChart data={complexityData} barSize={40}>
                   <XAxis dataKey="tier" tick={{ fontSize: 12 }} />
                   <YAxis tick={{ fontSize: 12 }} />
-                  <Tooltip />
+                  <Tooltip contentStyle={ChartTooltipStyle} />
                   <Bar dataKey="count" radius={[4, 4, 0, 0]}>
                     {complexityData.map((e, i) => <Cell key={i} fill={e.fill} />)}
                   </Bar>
@@ -338,39 +669,39 @@
             </div>
 
             {/* Confidence */}
-            <div className="bg-white rounded-lg border border-gray-200 p-5">
-              <h3 className="text-sm font-medium text-gray-700 mb-4">Confidence Distribution</h3>
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-5">
+              <h3 className="text-sm font-medium text-slate-300 mb-4">Confidence Distribution</h3>
               <ResponsiveContainer width="100%" height={160}>
                 <PieChart>
                   <Pie data={confData} cx="50%" cy="50%" innerRadius={40} outerRadius={65} dataKey="value"
                     label={({ name, value }) => `${name}: ${value}`}>
                     {confData.map((e, i) => <Cell key={i} fill={e.color} />)}
                   </Pie>
-                  <Tooltip />
+                  <Tooltip contentStyle={ChartTooltipStyle} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
 
             {/* Dependency */}
-            <div className="bg-white rounded-lg border border-gray-200 p-5">
-              <h3 className="text-sm font-medium text-gray-700 mb-4">Dependency Structure</h3>
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-5">
+              <h3 className="text-sm font-medium text-slate-300 mb-4">Dependency Structure</h3>
               <div className="space-y-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-20 text-xs text-gray-500">Depth</div>
-                  <div className="text-lg font-semibold text-gray-900">{execStages} stages</div>
+                  <div className="w-20 text-xs text-slate-400">Depth</div>
+                  <div className="text-lg font-semibold text-slate-100">{execStages} stages</div>
                 </div>
                 <div className="mt-2 space-y-1.5">
                   <div className="flex justify-between text-xs">
-                    <span className="text-gray-500">Dependency edges</span>
-                    <span className="font-medium text-gray-700">{graph ? graph.dependency_edges.length : 0}</span>
+                    <span className="text-slate-400">Dependency edges</span>
+                    <span className="font-medium text-slate-300">{graph ? graph.dependency_edges.length : 0}</span>
                   </div>
                   <div className="flex justify-between text-xs">
-                    <span className="text-gray-500">Shared assets</span>
-                    <span className="font-medium text-gray-700">{graph ? graph.shared_assets.length : 0}</span>
+                    <span className="text-slate-400">Shared assets</span>
+                    <span className="font-medium text-slate-300">{graph ? graph.shared_assets.length : 0}</span>
                   </div>
                   <div className="flex justify-between text-xs">
-                    <span className="text-gray-500">Execution stages</span>
-                    <span className="font-medium text-gray-700">{execStages}</span>
+                    <span className="text-slate-400">Execution stages</span>
+                    <span className="font-medium text-slate-300">{execStages}</span>
                   </div>
                 </div>
               </div>
@@ -378,34 +709,145 @@
           </div>
 
           {/* Pattern groups table */}
-          <div className="bg-white rounded-lg border border-gray-200 p-5 mb-6">
-            <h3 className="text-sm font-medium text-gray-700 mb-4">Pattern Groups</h3>
+          <div className="bg-slate-800 rounded-lg border border-slate-700 p-5 mb-6">
+            <h3 className="text-sm font-medium text-slate-300 mb-4">Pattern Groups</h3>
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-left text-xs text-gray-500 uppercase tracking-wide border-b border-gray-100">
+                <tr className="text-left text-xs text-slate-400 uppercase tracking-wide border-b border-slate-700">
                   <th className="pb-2 font-medium">Group</th>
                   <th className="pb-2 font-medium">Spine</th>
                   <th className="pb-2 font-medium text-center">Mappings</th>
                   <th className="pb-2 font-medium text-center">Confidence</th>
-                  <th className="pb-2 font-medium text-right">Output</th>
+                  <th className="pb-2 font-medium text-right">Effort</th>
                 </tr>
               </thead>
               <tbody>
                 {(groups || []).map((g, i) => (
-                  <tr key={i} className="border-b border-gray-50 hover:bg-gray-50">
-                    <td className="py-2.5 font-medium text-gray-900">{g.group_name}</td>
-                    <td className="py-2.5 text-gray-500 font-mono text-xs">{g.spine}</td>
-                    <td className="py-2.5 text-center text-gray-700">{g.member_count}</td>
+                  <tr key={i} className="border-b border-slate-700 hover:bg-slate-700/50">
+                    <td className="py-2.5 font-medium text-slate-100">
+                      <span title={g.ai_description || g.group_name}>{g.ai_name || g.group_name}</span>
+                      {g.ai_name && g.ai_name !== g.group_name && (
+                        <span className="block text-xs text-slate-500 font-normal font-mono">{g.group_name}</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 text-slate-400 font-mono text-xs">{g.spine}</td>
+                    <td className="py-2.5 text-center text-slate-300">{g.member_count}</td>
                     <td className="py-2.5 text-center"><ConfBadge level={g.overall_confidence || "MEDIUM"} /></td>
-                    <td className="py-2.5 text-right text-xs text-gray-500">1 template + config</td>
+                    <td className="py-2.5 text-right">
+                      <TShirtBadge hours={(g.members || []).reduce((s, m) => s + (m.calibrated_effort_hours || m.estimated_effort_hours || 0), 0)} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
 
+          {/* AI Reviewer Brief + Anomalies (fetched lazily) */}
+          <AIInsightPanels jobId={jobId || strategy.analysis_job_id} />
+
           {/* Review gate */}
           <ReviewGate jobId={jobId || strategy.analysis_job_id} jobStatus={jobStatus} onReviewSubmitted={onReviewSubmitted} />
+        </div>
+      );
+    }
+
+    // ─── AI Insight Panels (Reviewer Brief + Anomaly) ────────
+    function AIInsightPanels({ jobId }) {
+      const [brief, setBrief] = useState(null);
+      const [anomalies, setAnomalies] = useState(null);
+      const [loadedBrief, setLoadedBrief] = useState(false);
+      const [loadedAnomalies, setLoadedAnomalies] = useState(false);
+      const [showBrief, setShowBrief] = useState(false);
+      const [showAnomalies, setShowAnomalies] = useState(false);
+
+      const loadBrief = async () => {
+        if (loadedBrief) { setShowBrief(s => !s); return; }
+        try {
+          const data = await fetchJSON(`/projects/${jobId}/reviewer-brief`);
+          setBrief(data.brief || data.reviewer_brief || "");
+          setLoadedBrief(true);
+          setShowBrief(true);
+        } catch (_) { setBrief("Not available."); setLoadedBrief(true); setShowBrief(true); }
+      };
+
+      const loadAnomalies = async () => {
+        if (loadedAnomalies) { setShowAnomalies(s => !s); return; }
+        try {
+          const data = await fetchJSON(`/projects/${jobId}/anomalies`);
+          setAnomalies(data.anomalies || data || []);
+          setLoadedAnomalies(true);
+          setShowAnomalies(true);
+        } catch (_) { setAnomalies([]); setLoadedAnomalies(true); setShowAnomalies(true); }
+      };
+
+      return (
+        <div className="grid grid-cols-2 gap-4 mb-6">
+          {/* Reviewer Brief */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700">
+            <button
+              onClick={loadBrief}
+              className="w-full flex items-center justify-between px-5 py-3 text-left">
+              <div>
+                <h3 className="text-sm font-medium text-slate-300">AI Reviewer Brief</h3>
+                <p className="text-xs text-slate-500">Tech Lead pre-approval checklist</p>
+              </div>
+              <span className="text-slate-500 text-lg">{showBrief ? "▲" : "▼"}</span>
+            </button>
+            {showBrief && (
+              <div className="px-5 pb-4 border-t border-slate-700">
+                {brief ? (
+                  <div className="mt-3 text-sm text-slate-300 whitespace-pre-wrap font-mono text-xs leading-relaxed bg-slate-900 rounded p-3 border border-slate-700 max-h-72 overflow-y-auto">
+                    {brief}
+                  </div>
+                ) : (
+                  <div className="mt-3 flex justify-center">
+                    <span className="spinner inline-block w-4 h-4 border-2 border-slate-600 border-t-sky-400 rounded-full" />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Anomaly Report */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700">
+            <button
+              onClick={loadAnomalies}
+              className="w-full flex items-center justify-between px-5 py-3 text-left">
+              <div>
+                <h3 className="text-sm font-medium text-slate-300">Anomaly Report</h3>
+                <p className="text-xs text-slate-500">AI-detected statistical outliers</p>
+              </div>
+              <span className="text-slate-500 text-lg">{showAnomalies ? "▲" : "▼"}</span>
+            </button>
+            {showAnomalies && (
+              <div className="px-5 pb-4 border-t border-slate-700 mt-0">
+                {anomalies === null ? (
+                  <div className="mt-3 flex justify-center">
+                    <span className="spinner inline-block w-4 h-4 border-2 border-slate-600 border-t-sky-400 rounded-full" />
+                  </div>
+                ) : anomalies.length === 0 ? (
+                  <p className="mt-3 text-xs text-slate-500">No anomalies detected.</p>
+                ) : (
+                  <div className="mt-3 space-y-2 max-h-72 overflow-y-auto">
+                    {anomalies.map((a, i) => (
+                      <div key={i} className="bg-slate-900 rounded border border-slate-700 px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className={`px-1.5 py-0.5 rounded font-medium ${
+                            a.severity === "HIGH" ? "bg-red-900/30 text-red-400 border border-red-700" :
+                            a.severity === "MEDIUM" ? "bg-amber-900/30 text-amber-400 border border-amber-700" :
+                            "bg-slate-700 text-slate-400 border border-slate-600"
+                          }`}>{a.severity || "INFO"}</span>
+                          <span className="font-mono text-slate-300">{a.mapping_name || a.group_id || a.type}</span>
+                        </div>
+                        <p className="text-slate-400">{a.description}</p>
+                        {a.recommendation && <p className="text-sky-400 mt-1">→ {a.recommendation}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       );
     }
@@ -417,9 +859,24 @@
       const [reviewerName, setReviewerName] = useState("");
       const [notes, setNotes] = useState("");
       const [showForm, setShowForm] = useState(false);
+      const [showReopen, setShowReopen] = useState(false);
+      const [reopenName, setReopenName] = useState("");
+      const [reopenReason, setReopenReason] = useState("");
       const [formAction, setFormAction] = useState(null);
       const [submitting, setSubmitting] = useState(false);
       const [error, setError] = useState(null);
+
+      const handleReopen = async () => {
+        if (!reopenName.trim()) return;
+        setSubmitting(true); setError(null);
+        try {
+          await postJSON(`/projects/${jobId}/reopen`, { reviewer_name: reopenName.trim(), reason: reopenReason.trim() });
+          setState("pending");
+          setShowReopen(false);
+          if (onReviewSubmitted) onReviewSubmitted();
+        } catch (e) { setError(e.message); }
+        finally { setSubmitting(false); }
+      };
 
       const handleSubmit = async () => {
         if (!reviewerName.trim()) return;
@@ -442,11 +899,11 @@
       };
 
       return (
-        <div className={`bg-white rounded-lg border-2 p-6 ${state === "approved" ? "border-green-200" : state === "rejected" ? "border-red-200" : "border-blue-200"}`}>
+        <div className={`bg-slate-800 rounded-lg border-2 p-6 ${state === "approved" ? "border-green-700" : state === "rejected" ? "border-red-700" : "border-sky-700"}`}>
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-semibold text-gray-900">Strategy Review Gate</h3>
-              <p className="text-xs text-gray-500 mt-1">
+              <h3 className="text-sm font-semibold text-slate-100">Strategy Review Gate</h3>
+              <p className="text-xs text-slate-400 mt-1">
                 {state === "pending" ? "Review the pattern groups and dependency graph before approving."
                   : state === "approved" ? "Strategy approved. Ready for download."
                   : "Strategy rejected. Analysis will re-run with reviewer notes."}
@@ -455,43 +912,74 @@
             {state === "pending" && !showForm && (
               <div className="flex gap-2">
                 <button onClick={() => { setFormAction("REJECTED"); setShowForm(true); }}
-                  className="px-4 py-2 text-sm font-medium text-red-600 bg-white border border-red-200 rounded-md hover:bg-red-50">Reject</button>
+                  className="px-4 py-2 text-sm font-medium text-red-400 bg-slate-800 border border-red-700 rounded-md hover:bg-red-900/20">Reject</button>
                 <button onClick={() => { setFormAction("APPROVED"); setShowForm(true); }}
-                  className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700">Approve Strategy</button>
+                  className="px-4 py-2 text-sm font-medium text-white bg-sky-500 rounded-md hover:bg-sky-600">Approve Strategy</button>
               </div>
             )}
             {state === "approved" && (
-              <div className="flex items-center gap-2 text-green-600">
-                <CheckIcon className="w-5 h-5" /><span className="text-sm font-medium">Approved</span>
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 text-green-400">
+                  <CheckIcon className="w-5 h-5" /><span className="text-sm font-medium">Approved</span>
+                </div>
+                <button onClick={() => setShowReopen(true)}
+                  className="px-3 py-1.5 text-xs text-slate-400 border border-slate-600 rounded hover:bg-slate-700">
+                  Re-open for amendment
+                </button>
               </div>
             )}
             {state === "rejected" && (
-              <div className="flex items-center gap-2 text-red-600">
+              <div className="flex items-center gap-2 text-red-400">
                 <XIcon className="w-5 h-5" /><span className="text-sm font-medium">Rejected</span>
               </div>
             )}
           </div>
-          {showForm && (
-            <div className="mt-4 border-t border-gray-100 pt-4 space-y-3">
+          {showReopen && (
+            <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
+              <p className="text-xs text-slate-400">Re-opening reverts to <strong className="text-slate-300">Awaiting Review</strong>. The original approval is preserved in the audit trail.</p>
               <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Reviewer Name *</label>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Your name *</label>
+                <input type="text" value={reopenName} onChange={e => setReopenName(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none"
+                  placeholder="Tech Lead name" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Reason for re-opening</label>
+                <input type="text" value={reopenReason} onChange={e => setReopenReason(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none"
+                  placeholder="e.g. Group 4 needs adjustment" />
+              </div>
+              {error && <p className="text-xs text-red-400">{error}</p>}
+              <div className="flex gap-2">
+                <button onClick={() => setShowReopen(false)} className="px-3 py-1.5 text-xs text-slate-400 border border-slate-700 rounded-md hover:bg-slate-700">Cancel</button>
+                <button onClick={handleReopen} disabled={submitting || !reopenName.trim()}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-sky-500 rounded-md hover:bg-sky-600 disabled:opacity-50">
+                  {submitting ? "Re-opening…" : "Confirm Re-open"}
+                </button>
+              </div>
+            </div>
+          )}
+          {showForm && (
+            <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Reviewer Name *</label>
                 <input type="text" value={reviewerName} onChange={e => setReviewerName(e.target.value)}
-                  className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none"
+                  className="w-full px-3 py-1.5 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none"
                   placeholder="Your name" />
               </div>
               <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Notes</label>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Notes</label>
                 <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2}
-                  className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none"
+                  className="w-full px-3 py-1.5 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-md focus:ring-2 focus:ring-sky-500 outline-none"
                   placeholder="Optional review notes..." />
               </div>
-              {error && <p className="text-xs text-red-600">{error}</p>}
+              {error && <p className="text-xs text-red-400">{error}</p>}
               <div className="flex gap-2">
                 <button onClick={() => setShowForm(false)}
-                  className="px-3 py-1.5 text-xs text-gray-600 border border-gray-200 rounded-md hover:bg-gray-50">Cancel</button>
+                  className="px-3 py-1.5 text-xs text-slate-400 border border-slate-700 rounded-md hover:bg-slate-700">Cancel</button>
                 <button onClick={handleSubmit} disabled={submitting || !reviewerName.trim()}
                   className={`px-3 py-1.5 text-xs font-medium text-white rounded-md disabled:opacity-50 ${
-                    formAction === "APPROVED" ? "bg-blue-600 hover:bg-blue-700" : "bg-red-600 hover:bg-red-700"}`}>
+                    formAction === "APPROVED" ? "bg-sky-500 hover:bg-sky-600" : "bg-red-600 hover:bg-red-700"}`}>
                   {submitting ? "Submitting..." : formAction === "APPROVED" ? "Confirm Approval" : "Confirm Rejection"}
                 </button>
               </div>
@@ -504,13 +992,34 @@
     // ─── Pattern Groups View ────────────────────────────────
     function PatternGroupsView({ groups, jobId, onGroupsChanged }) {
       const [selectedIdx, setSelectedIdx] = useState(0);
+      const [groupSearch, setGroupSearch] = useState("");
+      const [confFilter, setConfFilter] = useState("ALL");
+      const filteredGroups = groups.filter(gr => {
+        const name = (gr.ai_name || gr.group_name || "").toLowerCase();
+        const matchSearch = !groupSearch || name.includes(groupSearch.toLowerCase());
+        const conf = (gr.overall_confidence || "MEDIUM").toUpperCase();
+        const matchConf = confFilter === "ALL" || conf === confFilter;
+        return matchSearch && matchConf;
+      });
       const [overrideError, setOverrideError] = useState(null);
       const [overrideLoading, setOverrideLoading] = useState(false);
       const [noteText, setNoteText] = useState("");
       const [noteReviewer, setNoteReviewer] = useState("");
 
-      if (!groups || groups.length === 0) return <div className="p-6 text-gray-400">No pattern groups found.</div>;
-      const g = groups[selectedIdx] || groups[0];
+      if (!groups || groups.length === 0) return <div className="p-6 text-slate-500">No pattern groups found.</div>;
+      if (filteredGroups.length === 0) return (
+        <div className="flex h-[calc(100vh-105px)]">
+          <div className="w-80 bg-slate-900 border-r border-slate-700 flex-shrink-0 p-3">
+            <p className="text-xs text-slate-400 uppercase tracking-wide px-2 mb-2">Pattern Groups</p>
+            <input type="text" placeholder="Search groups…" value={groupSearch} onChange={e => setGroupSearch(e.target.value)}
+              className="w-full px-2 py-1.5 text-xs bg-slate-800 border border-slate-600 text-slate-100 placeholder-slate-500 rounded mb-2 focus:ring-1 focus:ring-sky-500 outline-none" />
+            <p className="text-xs text-slate-500 px-2 mt-4">No groups match your filter.</p>
+            <button onClick={() => { setGroupSearch(""); setConfFilter("ALL"); }} className="text-xs text-sky-500 px-2 mt-2">Clear filters</button>
+          </div>
+          <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">No groups match the current filter.</div>
+        </div>
+      );
+      const g = filteredGroups[selectedIdx] || filteredGroups[0] || groups[0];
 
       const doOverride = async (action, mappingName, fromGroup, toGroup) => {
         const reviewer = prompt("Reviewer name:");
@@ -550,18 +1059,36 @@
       return (
         <div className="flex h-[calc(100vh-105px)]">
           {/* Left panel */}
-          <div className="w-80 bg-white border-r border-gray-200 overflow-y-auto flex-shrink-0">
+          <div className="w-80 bg-slate-900 border-r border-slate-700 overflow-y-auto flex-shrink-0">
             <div className="p-3">
-              <p className="text-xs text-gray-500 uppercase tracking-wide px-2 mb-2">Pattern Groups ({groups.length})</p>
-              {groups.map((gr, i) => (
+              <p className="text-xs text-slate-400 uppercase tracking-wide px-2 mb-2">Pattern Groups</p>
+              <input
+                type="text"
+                placeholder="Search groups…"
+                value={groupSearch}
+                onChange={e => setGroupSearch(e.target.value)}
+                className="w-full px-2 py-1.5 text-xs bg-slate-800 border border-slate-600 text-slate-100 placeholder-slate-500 rounded mb-2 focus:ring-1 focus:ring-sky-500 outline-none"
+              />
+              <div className="flex gap-1 mb-2 flex-wrap">
+                {["ALL", "HIGH", "MEDIUM", "LOW"].map(f => (
+                  <button key={f} onClick={() => setConfFilter(f)}
+                    className={`px-2 py-0.5 text-xs rounded border transition-colors ${
+                      confFilter === f
+                        ? (f === "HIGH" ? "bg-green-900/40 border-green-600 text-green-300" : f === "MEDIUM" ? "bg-amber-900/40 border-amber-600 text-amber-300" : f === "LOW" ? "bg-red-900/40 border-red-600 text-red-300" : "bg-sky-900/40 border-sky-600 text-sky-300")
+                        : "border-slate-600 text-slate-400 hover:border-slate-500"
+                    }`}>{f}</button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-600 px-1 mb-1">{filteredGroups.length} of {groups.length}</p>
+              {filteredGroups.map((gr, i) => (
                 <button key={gr.group_id || i} onClick={() => setSelectedIdx(i)}
                   className={`w-full text-left px-3 py-2.5 rounded-md mb-1 transition-colors ${
-                    selectedIdx === i ? "bg-blue-50 border border-blue-200" : "hover:bg-gray-50 border border-transparent"}`}>
+                    selectedIdx === i ? "bg-sky-900/30 border border-sky-700" : "hover:bg-slate-700 border border-transparent"}`}>
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-gray-900 truncate">{gr.group_name}</span>
+                    <span className="text-sm font-medium text-slate-100 truncate">{gr.ai_name || gr.group_name}</span>
                     <span className={`text-xs px-1.5 py-0.5 rounded ${confStyles[gr.overall_confidence || "MEDIUM"]}`}>{gr.member_count || (gr.members || []).length}</span>
                   </div>
-                  <div className="text-xs text-gray-400 font-mono truncate mt-1">{gr.spine_signature || gr.spine}</div>
+                  <div className="text-xs text-slate-500 font-mono truncate mt-1">{gr.spine_signature || gr.spine}</div>
                 </button>
               ))}
             </div>
@@ -570,52 +1097,76 @@
           {/* Right panel */}
           <div className="flex-1 overflow-y-auto p-6">
             <div className="mb-6">
-              <div className="flex items-center gap-3 mb-2">
-                <h2 className="text-lg font-semibold text-gray-900">{g.group_name}</h2>
+              <div className="flex items-center gap-3 mb-1">
+                <h2 className="text-lg font-semibold text-slate-100">{g.ai_name || g.group_name}</h2>
                 <ConfBadge level={g.overall_confidence || "MEDIUM"} />
               </div>
-              <p className="text-sm text-gray-500">{(g.members || []).length} mappings in this group</p>
+              {g.ai_name && g.ai_name !== g.group_name && (
+                <p className="text-xs text-slate-500 font-mono mb-1">{g.group_name}</p>
+              )}
+              {g.ai_description && (
+                <p className="text-sm text-sky-300/80 mb-2">{g.ai_description}</p>
+              )}
+              <p className="text-sm text-slate-400">{(g.members || []).length} mappings in this group</p>
             </div>
 
             {overrideError && (
-              <div className="bg-red-50 border border-red-200 rounded-md px-3 py-2 mb-4 text-xs text-red-700">{overrideError}</div>
+              <div className="bg-red-900/20 border border-red-700 rounded-md px-3 py-2 mb-4 text-xs text-red-400">{overrideError}</div>
             )}
 
             {/* Spine */}
-            <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Transformation Spine</p>
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-4">
+              <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Transformation Spine</p>
               <SpineViz spine={g.spine_signature || g.spine} />
             </div>
 
             {/* Members with override controls */}
-            <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Member Mappings ({(g.members || []).length})</p>
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-4">
+              <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Member Mappings ({(g.members || []).length})</p>
               {(g.members || []).length > 0 ? (
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-left text-xs text-gray-500 uppercase tracking-wide border-b border-gray-100">
+                    <tr className="text-left text-xs text-slate-400 uppercase tracking-wide border-b border-slate-700">
                       <th className="pb-2 font-medium">Mapping</th>
                       <th className="pb-2 font-medium text-center">Tier</th>
                       <th className="pb-2 font-medium text-center">Confidence</th>
+                      <th className="pb-2 font-medium">AI Flags</th>
                       <th className="pb-2 font-medium text-center">Status</th>
                       <th className="pb-2 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {g.members.map((m, i) => (
-                      <tr key={i} className="border-b border-gray-50">
-                        <td className="py-2 font-mono text-xs text-gray-900">{m.mapping_name}</td>
+                      <tr key={i} className="border-b border-slate-700 hover:bg-slate-700/50">
+                        <td className="py-2 font-mono text-xs text-slate-100">
+                          {m.mapping_name}
+                          {m.likely_duplicate_of && (
+                            <span className="ml-1.5 px-1 py-0.5 text-xs bg-purple-900/30 text-purple-400 border border-purple-700 rounded"
+                              title={`Likely duplicate of: ${m.likely_duplicate_of}`}>dup</span>
+                          )}
+                        </td>
                         <td className="py-2 text-center">
                           <span className={`text-xs px-1.5 py-0.5 rounded ${tierStyles[m.variation_tier] || ""}`}>
                             Tier {m.variation_tier}
                           </span>
                         </td>
                         <td className="py-2 text-center"><ConfBadge level={m.confidence} /></td>
+                        <td className="py-2">
+                          <div className="flex flex-wrap gap-1">
+                            {(m.ai_risk_flags || []).slice(0, 2).map((f, fi) => (
+                              <span key={fi} className="px-1 py-0.5 text-xs bg-red-900/20 text-red-400 border border-red-800 rounded font-mono"
+                                title={f}>{f.split(":")[0]}</span>
+                            ))}
+                            {(m.ai_risk_flags || []).length > 2 && (
+                              <span className="text-xs text-slate-500" title={(m.ai_risk_flags || []).join(", ")}>+{(m.ai_risk_flags || []).length - 2}</span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2 text-center">
                           {m.override ? (
-                            <span className="text-xs px-1.5 py-0.5 bg-green-50 text-green-700 rounded border border-green-200">{m.override}</span>
+                            <span className="text-xs px-1.5 py-0.5 bg-green-900/20 text-green-400 rounded border border-green-700">{m.override}</span>
                           ) : (
-                            <span className="text-xs text-gray-400">pending</span>
+                            <span className="text-xs text-slate-500">pending</span>
                           )}
                         </td>
                         <td className="py-2 text-right">
@@ -624,15 +1175,15 @@
                               <>
                                 <button onClick={() => doOverride("confirm", m.mapping_name, g.group_id)}
                                   disabled={overrideLoading}
-                                  className="px-2 py-0.5 text-xs text-green-700 bg-green-50 border border-green-200 rounded hover:bg-green-100 disabled:opacity-50"
+                                  className="px-2 py-0.5 text-xs text-green-400 bg-green-900/20 border border-green-700 rounded hover:bg-green-900/40 disabled:opacity-50"
                                   title="Confirm this mapping in this group">Confirm</button>
                                 <button onClick={() => doOverride("individualize", m.mapping_name, g.group_id)}
                                   disabled={overrideLoading}
-                                  className="px-2 py-0.5 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 disabled:opacity-50"
+                                  className="px-2 py-0.5 text-xs text-amber-400 bg-amber-900/20 border border-amber-700 rounded hover:bg-amber-900/40 disabled:opacity-50"
                                   title="Remove from group, convert individually">Individualize</button>
                                 {groups.length > 1 && (
                                   <select onChange={e => { if (e.target.value) doOverride("move", m.mapping_name, g.group_id, e.target.value); e.target.value = ""; }}
-                                    className="px-1 py-0.5 text-xs border border-gray-200 rounded bg-white text-gray-600"
+                                    className="px-1 py-0.5 text-xs border border-slate-700 rounded bg-slate-800 text-slate-400"
                                     defaultValue="">
                                     <option value="" disabled>Move to...</option>
                                     {groups.filter(og => og.group_id !== g.group_id).map(og => (
@@ -649,54 +1200,65 @@
                   </tbody>
                 </table>
               ) : (
-                <p className="text-xs text-gray-400">Member details available in strategy JSON.</p>
+                <p className="text-xs text-slate-500">Member details available in strategy JSON.</p>
               )}
             </div>
 
             {/* Externalized params */}
             {g.externalized_params && g.externalized_params.length > 0 && (
-              <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
-                <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Externalized Parameters</p>
-                <p className="text-xs text-gray-400 mb-2">These become config entries in the template</p>
+              <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-4">
+                <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Externalized Parameters</p>
+                <p className="text-xs text-slate-500 mb-2">These become config entries in the template</p>
                 <div className="flex flex-wrap gap-2">
                   {g.externalized_params.map((p, i) => (
-                    <span key={i} className="px-2 py-1 bg-gray-50 border border-gray-100 rounded text-xs font-mono text-gray-700">{p}</span>
+                    <span key={i} className="px-2 py-1 bg-slate-700/50 border border-slate-600 rounded text-xs font-mono text-slate-300">{p}</span>
                   ))}
                 </div>
               </div>
             )}
 
             {/* Evidence */}
-            <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Evidence — Why These Were Grouped</p>
-              <div className="text-sm text-gray-600 space-y-2">
-                <p>All {(g.members || []).length} mappings share spine: <span className="font-mono text-xs bg-gray-50 px-1.5 py-0.5 rounded">{g.spine_signature || g.spine}</span></p>
-                <p className="text-xs text-gray-400 mt-2">Recommendation: 1 parameterized template + 1 config with {(g.members || []).length} entries.</p>
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-4">
+              <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Evidence — Grouping Rationale</p>
+              <div className="text-sm text-slate-400 space-y-2">
+                <p>All {(g.members || []).length} mappings share spine: <span className="font-mono text-xs bg-slate-900 px-1.5 py-0.5 rounded">{g.spine_signature || g.spine}</span></p>
+                <p className="text-xs text-slate-500 mt-2">Recommendation: 1 parameterized template + 1 config with {(g.members || []).length} entries.</p>
+              </div>
+              <div className="mt-3 border-t border-slate-700 pt-3">
+                <p className="text-xs text-slate-400 uppercase tracking-wide mb-2">Why this confidence?</p>
+                <ul className="space-y-1">
+                  {confReasons(g).map((r, i) => (
+                    <li key={i} className="flex gap-2 text-xs">
+                      <span className={`flex-shrink-0 ${(g.overall_confidence || "").toUpperCase() === "HIGH" ? "text-green-400" : (g.overall_confidence || "").toUpperCase() === "LOW" ? "text-red-400" : "text-amber-400"}`}>→</span>
+                      <span className="text-slate-400">{r}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
 
             {/* Group notes */}
-            <div className="bg-white rounded-lg border border-gray-200 p-4">
-              <p className="text-xs text-gray-500 uppercase tracking-wide mb-3">Reviewer Notes</p>
+            <div className="bg-slate-800 rounded-lg border border-slate-700 p-4">
+              <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Reviewer Notes</p>
               {(g.notes || []).length > 0 && (
                 <div className="space-y-2 mb-3">
                   {g.notes.map((n, i) => (
-                    <div key={i} className="bg-gray-50 rounded px-3 py-2 text-xs">
-                      <span className="font-medium text-gray-700">{n.reviewer}</span>
-                      <span className="text-gray-400 ml-2">{n.timestamp ? new Date(n.timestamp).toLocaleString() : ""}</span>
-                      <p className="text-gray-600 mt-1">{n.note}</p>
+                    <div key={i} className="bg-slate-900 rounded px-3 py-2 text-xs">
+                      <span className="font-medium text-slate-300">{n.reviewer}</span>
+                      <span className="text-slate-500 ml-2">{n.timestamp ? new Date(n.timestamp).toLocaleString() : ""}</span>
+                      <p className="text-slate-400 mt-1">{n.note}</p>
                     </div>
                   ))}
                 </div>
               )}
               <div className="flex gap-2">
                 <input type="text" value={noteReviewer} onChange={e => setNoteReviewer(e.target.value)}
-                  placeholder="Your name" className="w-32 px-2 py-1 text-xs border border-gray-200 rounded" />
+                  placeholder="Your name" className="w-32 px-2 py-1 text-xs bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded" />
                 <input type="text" value={noteText} onChange={e => setNoteText(e.target.value)}
-                  placeholder="Add a note..." className="flex-1 px-2 py-1 text-xs border border-gray-200 rounded"
+                  placeholder="Add a note..." className="flex-1 px-2 py-1 text-xs bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded"
                   onKeyDown={e => e.key === "Enter" && addNote()} />
                 <button onClick={addNote} disabled={!noteText.trim() || !noteReviewer.trim()}
-                  className="px-3 py-1 text-xs font-medium text-white bg-blue-600 rounded hover:bg-blue-700 disabled:opacity-50">Add</button>
+                  className="px-3 py-1 text-xs font-medium text-white bg-sky-500 rounded hover:bg-sky-600 disabled:opacity-50">Add</button>
               </div>
             </div>
           </div>
@@ -704,203 +1266,427 @@
       );
     }
 
-    // ─── Dependency Graph View (vis-network) ───────────────
-    const STAGE_COLORS = ["#3b82f6", "#8b5cf6", "#f59e0b", "#22c55e", "#ef4444"];
+    // ─── Dependency Graph View (card-grid + hover popup) ──────
+    const STAGE_COLORS = [
+      { bg: "#0ea5e9", text: "#0c4a6e", border: "#38bdf8", label: "text-sky-900" },
+      { bg: "#818cf8", text: "#1e1b4b", border: "#a5b4fc", label: "text-indigo-900" },
+      { bg: "#fb923c", text: "#431407", border: "#fdba74", label: "text-orange-900" },
+      { bg: "#4ade80", text: "#052e16", border: "#86efac", label: "text-green-900" },
+      { bg: "#f472b6", text: "#500724", border: "#f9a8d4", label: "text-pink-900" },
+    ];
+
     function DependencyGraphView({ strategy, graph }) {
-      const containerRef = useRef(null);
-      const networkRef = useRef(null);
-      const [selected, setSelected] = useState(null);
-      const [downstreamMap, setDownstreamMap] = useState({});
-      const [upstreamMap, setUpstreamMap] = useState({});
+      const [popup, setPopup] = useState(null);     // { name, x, y }
+      const [activeStage, setActiveStage] = useState(null); // stage index or null
+      const popupRef = useRef(null);
 
-      useEffect(() => {
-        if (!strategy || !graph || !containerRef.current) return;
-        if (typeof vis === "undefined") return;
+      const rawOrder = strategy ? (strategy.execution_order || []) : [];
+      const stages = rawOrder.length > 0 && Array.isArray(rawOrder[0])
+        ? rawOrder : rawOrder.map(n => [n]);
 
-        const stages = strategy.execution_order || [];
-
-        // Build upstream/downstream maps for detail panel
-        const dsMap = {};
-        const usMap = {};
-        (graph.dependency_edges || []).forEach(e => {
+      // Build upstream/downstream maps
+      const { dsMap, usMap } = useMemo(() => {
+        const dsMap = {}, usMap = {};
+        (graph?.dependency_edges || []).forEach(e => {
           const from = e.from_mapping || e["from"];
-          const to = e.to_mapping || e["to"];
+          const to   = e.to_mapping   || e["to"];
           if (!dsMap[from]) dsMap[from] = [];
           dsMap[from].push(to);
           if (!usMap[to]) usMap[to] = [];
           usMap[to].push(from);
         });
-        setDownstreamMap(dsMap);
-        setUpstreamMap(usMap);
+        return { dsMap, usMap };
+      }, [graph]);
 
-        // Build vis nodes
-        const nodes = [];
-        stages.forEach((stage, si) => {
-          stage.forEach(name => {
-            nodes.push({
-              id: name,
-              label: name.length > 22 ? name.slice(0, 19) + "…" : name,
-              title: name,
-              color: { background: STAGE_COLORS[si % STAGE_COLORS.length], border: STAGE_COLORS[si % STAGE_COLORS.length], highlight: { background: "#1d4ed8", border: "#1e40af" } },
-              font: { color: "#ffffff", size: 11, face: "monospace" },
-              shape: "box",
-              level: si,
-            });
-          });
-        });
+      // Recursively collect all upstream ancestors of a set of names
+      const collectUpstream = useCallback((names) => {
+        const visited = new Set();
+        const queue = [...names];
+        while (queue.length) {
+          const n = queue.pop();
+          if (visited.has(n)) continue;
+          visited.add(n);
+          (usMap[n] || []).forEach(u => queue.push(u));
+        }
+        return visited;
+      }, [usMap]);
 
-        // Shared asset diamond nodes
-        (graph.shared_assets || []).forEach(a => {
-          nodes.push({
-            id: `__asset__${a.table_name}`,
-            label: a.table_name,
-            title: `Shared table: ${a.table_name} (${(a.referenced_by || []).length} refs)`,
-            color: { background: "#94a3b8", border: "#64748b" },
-            font: { color: "#ffffff", size: 10 },
-            shape: "diamond",
-            level: -1,
-          });
-        });
+      // Highlighted set when a stage button is active
+      const highlighted = useMemo(() => {
+        if (activeStage === null) return null;
+        const stageNames = stages[activeStage] || [];
+        const ancestors = collectUpstream(stageNames);
+        // include the stage itself
+        stageNames.forEach(n => ancestors.add(n));
+        return ancestors;
+      }, [activeStage, stages, collectUpstream]);
 
-        // Build vis edges
-        const edges = [];
-        (graph.dependency_edges || []).forEach((e, i) => {
-          edges.push({
-            id: `dep_${i}`,
-            from: e.from_mapping || e["from"],
-            to: e.to_mapping || e["to"],
-            arrows: "to",
-            label: e.via_table || "",
-            font: { size: 9, align: "middle", color: "#94a3b8" },
-            color: { color: "#94a3b8", highlight: "#3b82f6" },
-          });
-        });
-        (graph.shared_assets || []).forEach(a => {
-          (a.referenced_by || []).forEach((m, i) => {
-            edges.push({
-              id: `asset_${a.table_name}_${i}`,
-              from: `__asset__${a.table_name}`,
-              to: m,
-              arrows: "to",
-              dashes: true,
-              color: { color: "#cbd5e1" },
-            });
-          });
-        });
+      // Find shared assets for a mapping
+      const sharedFor = name => (graph?.shared_assets || []).filter(a => (a.referenced_by || []).includes(name));
 
-        const data = {
-          nodes: new vis.DataSet(nodes),
-          edges: new vis.DataSet(edges),
-        };
-        const options = {
-          layout: { hierarchical: { direction: "UD", sortMethod: "directed", levelSeparation: 90, nodeSpacing: 140 } },
-          physics: { enabled: false },
-          interaction: { hover: true, tooltipDelay: 150, zoomView: true, dragView: true },
-          nodes: { borderWidth: 1, borderWidthSelected: 2, margin: { top: 6, bottom: 6, left: 10, right: 10 } },
-          edges: { smooth: { type: "cubicBezier", forceDirection: "vertical" } },
-        };
+      const handleMouseEnter = (e, name) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        setPopup({ name, x: rect.right + 8, y: rect.top });
+      };
+      const handleMouseLeave = (e) => {
+        if (popupRef.current && popupRef.current.contains(e.relatedTarget)) return;
+        setPopup(null);
+      };
 
-        if (networkRef.current) networkRef.current.destroy();
-        const network = new vis.Network(containerRef.current, data, options);
-        networkRef.current = network;
+      if (!strategy || !graph) return <div className="p-6 text-slate-500">Loading graph data…</div>;
 
-        network.on("click", params => {
-          if (params.nodes.length > 0) {
-            const nid = params.nodes[0];
-            setSelected(nid.startsWith("__asset__") ? null : nid);
-          } else {
-            setSelected(null);
-          }
-        });
-
-        return () => { if (networkRef.current) { networkRef.current.destroy(); networkRef.current = null; } };
-      }, [strategy, graph]);
-
-      const upstream = selected ? (upstreamMap[selected] || []) : [];
-      const downstream = selected ? (downstreamMap[selected] || []) : [];
-
-      if (!strategy || !graph) return <div className="p-6 text-gray-400">Loading graph data...</div>;
+      const popupName = popup?.name;
+      const upstream   = popupName ? (usMap[popupName] || []) : [];
+      const downstream = popupName ? (dsMap[popupName] || []) : [];
+      const assets     = popupName ? sharedFor(popupName) : [];
 
       return (
-        <div className="flex h-[calc(100vh-105px)]">
-          {/* vis-network canvas */}
-          <div className="flex-1 relative bg-gray-50 border-r border-gray-100">
-            <div ref={containerRef} id="vis-graph" className="absolute inset-0" />
-            {typeof vis === "undefined" && (
-              <div className="absolute inset-0 flex items-center justify-center">
-                <p className="text-sm text-gray-400">vis-network library not loaded. Check internet connection.</p>
-              </div>
+        <div className="h-[calc(100vh-105px)] overflow-auto bg-slate-950 p-6 relative">
+          {/* Legend / filter buttons */}
+          <div className="flex gap-2 mb-6 flex-wrap items-center">
+            {stages.map((_, si) => {
+              const sc = STAGE_COLORS[si % STAGE_COLORS.length];
+              const isActive = activeStage === si;
+              return (
+                <button key={si}
+                  onClick={() => setActiveStage(prev => prev === si ? null : si)}
+                  className="px-3 py-1 rounded-full text-xs font-semibold text-white transition-all"
+                  style={{
+                    background: isActive ? sc.bg : `${sc.bg}55`,
+                    border: `2px solid ${isActive ? sc.bg : "transparent"}`,
+                    boxShadow: isActive ? `0 0 12px ${sc.bg}88` : "none",
+                    transform: isActive ? "scale(1.05)" : "scale(1)",
+                  }}>
+                  Stage {si + 1} · {stages[si].length} mapping{stages[si].length !== 1 ? "s" : ""}
+                </button>
+              );
+            })}
+            {(graph.shared_assets || []).length > 0 && (
+              <span className="px-2 py-0.5 rounded text-xs font-medium text-white bg-slate-500">
+                {graph.shared_assets.length} shared asset{graph.shared_assets.length !== 1 ? "s" : ""}
+              </span>
             )}
-            <div className="absolute bottom-3 left-3 flex gap-2 flex-wrap">
-              {STAGE_COLORS.slice(0, (strategy.execution_order || []).length).map((c, i) => (
-                <span key={i} className="px-2 py-0.5 rounded text-xs text-white font-medium" style={{ background: c }}>Stage {i + 1}</span>
-              ))}
-              <span className="px-2 py-0.5 rounded text-xs text-white font-medium bg-slate-400">Shared asset</span>
-            </div>
+            {activeStage !== null && (
+              <span className="text-xs text-slate-500 ml-2">
+                Showing Stage {activeStage + 1} + {highlighted.size - (stages[activeStage] || []).length} upstream dependencies ·
+                <button onClick={() => setActiveStage(null)} className="text-sky-400 hover:text-sky-300 ml-1">clear</button>
+              </span>
+            )}
           </div>
 
-          {/* Detail panel */}
-          <div className="w-72 bg-white overflow-y-auto flex-shrink-0 p-4">
-            {selected ? (
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-semibold text-gray-900 font-mono truncate">{selected}</h3>
-                  <button onClick={() => setSelected(null)} className="text-gray-300 hover:text-gray-500 text-lg leading-none">×</button>
+          {/* Shared assets row */}
+          {(graph.shared_assets || []).length > 0 && (
+            <div className="mb-2">
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-2">Shared Tables</p>
+              <div className="flex flex-wrap gap-2 mb-4">
+                {graph.shared_assets.map((a, i) => (
+                  <span key={i} className="px-3 py-1 rounded-full text-xs bg-slate-700 border border-slate-600 text-slate-300 font-mono">
+                    ◇ {a.table_name} <span className="text-slate-500">({(a.referenced_by||[]).length})</span>
+                  </span>
+                ))}
+              </div>
+              <div className="flex justify-center text-slate-600 text-lg mb-2">↓</div>
+            </div>
+          )}
+
+          {/* Stage blocks */}
+          {stages.map((stage, si) => {
+            const sc = STAGE_COLORS[si % STAGE_COLORS.length];
+            return (
+              <div key={si}>
+                {/* Stage header */}
+                <div className="flex items-center gap-3 mb-3">
+                  <div className="h-px flex-1 bg-slate-800" />
+                  <span className="px-3 py-1 rounded-full text-xs font-semibold text-white"
+                    style={{ background: sc.bg }}>
+                    Stage {si + 1}
+                  </span>
+                  <div className="h-px flex-1 bg-slate-800" />
                 </div>
 
-                <div className="mb-4">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide mb-2">Depends On ({upstream.length})</p>
-                  {upstream.length === 0
-                    ? <p className="text-xs text-gray-400">No upstream — root node</p>
-                    : upstream.map(u => (
-                      <button key={u} onClick={() => setSelected(u)}
-                        className="w-full text-left px-2 py-1.5 text-xs bg-blue-50 rounded border border-blue-100 hover:bg-blue-100 mb-1 font-mono truncate">{u}</button>
-                    ))
-                  }
-                </div>
-
-                <div className="mb-4">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide mb-2">Depended On By ({downstream.length})</p>
-                  {downstream.length === 0
-                    ? <p className="text-xs text-gray-400">No downstream — leaf node</p>
-                    : downstream.map(d => (
-                      <button key={d} onClick={() => setSelected(d)}
-                        className="w-full text-left px-2 py-1.5 text-xs bg-amber-50 rounded border border-amber-100 hover:bg-amber-100 mb-1 font-mono truncate">{d}</button>
-                    ))
-                  }
-                </div>
-
-                <div className="p-3 bg-red-50 rounded-lg border border-red-100 mb-4">
-                  <p className="text-xs font-medium text-red-700 mb-1">Error Propagation</p>
-                  <p className="text-xs text-red-600">
-                    If <span className="font-mono font-medium">{selected}</span> fails,
-                    {downstream.length > 0 ? ` ${downstream.length} downstream mapping${downstream.length > 1 ? "s" : ""} affected.` : " no downstream impact (leaf)."}
-                  </p>
-                </div>
-
-                {graph.shared_assets && graph.shared_assets.filter(a => (a.referenced_by || []).includes(selected)).length > 0 && (
-                  <div>
-                    <p className="text-xs text-gray-500 uppercase tracking-wide mb-2">Shared Assets</p>
-                    {graph.shared_assets.filter(a => (a.referenced_by || []).includes(selected)).map((a, i) => (
-                      <div key={i} className="text-xs bg-gray-50 px-2 py-1.5 rounded border border-gray-100 mb-1">
-                        <span className="font-mono font-medium text-gray-700">{a.table_name}</span>
-                        <span className="text-gray-400 ml-1">({(a.referenced_by || []).length} refs)</span>
+                {/* Cards grid */}
+                <div className="grid gap-2 mb-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))" }}>
+                  {stage.map(name => {
+                    const ups = usMap[name] || [];
+                    const dns = dsMap[name] || [];
+                    const isHovered = popup?.name === name;
+                    const isInStage = activeStage === si;
+                    const isAncestor = highlighted && highlighted.has(name) && !isInStage;
+                    const isDimmed = highlighted && !highlighted.has(name);
+                    return (
+                      <div key={name}
+                        onMouseEnter={e => handleMouseEnter(e, name)}
+                        onMouseLeave={handleMouseLeave}
+                        className="relative rounded-lg px-3 py-2.5 cursor-default select-none transition-all duration-200"
+                        style={{
+                          background: isHovered || isInStage ? sc.bg
+                            : isAncestor ? `${sc.bg}55`
+                            : isDimmed ? `${sc.bg}08`
+                            : `${sc.bg}22`,
+                          border: `1.5px solid ${
+                            isInStage ? sc.bg
+                            : isAncestor ? sc.border + "99"
+                            : isDimmed ? sc.border + "15"
+                            : sc.border + "55"}`,
+                          boxShadow: isInStage ? `0 0 14px ${sc.bg}66` : isAncestor ? `0 0 6px ${sc.bg}33` : "none",
+                          opacity: isDimmed ? 0.3 : 1,
+                        }}>
+                        <p className="text-xs font-mono font-semibold truncate"
+                          style={{ color: (isHovered || isInStage) ? sc.text : "#e2e8f0" }}>
+                          {name}
+                        </p>
+                        <div className="flex gap-2 mt-1 items-center">
+                          {ups.length > 0 && <span className="text-xs text-sky-400">↑{ups.length}</span>}
+                          {dns.length > 0 && <span className="text-xs text-amber-400">↓{dns.length}</span>}
+                          {ups.length === 0 && dns.length === 0 && <span className="text-xs text-slate-600">standalone</span>}
+                          {isInStage && <span className="ml-auto text-xs font-bold" style={{color: sc.text}}>●</span>}
+                          {isAncestor && <span className="ml-auto text-xs text-slate-400">upstream</span>}
+                        </div>
                       </div>
-                    ))}
+                    );
+                  })}
+                </div>
+
+                {/* Arrow to next stage */}
+                {si < stages.length - 1 && (
+                  <div className="flex justify-center my-3">
+                    <svg width="24" height="32" viewBox="0 0 24 32">
+                      <line x1="12" y1="0" x2="12" y2="24" stroke="#334155" strokeWidth="2"/>
+                      <polygon points="12,32 6,20 18,20" fill="#334155"/>
+                    </svg>
                   </div>
                 )}
               </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-full text-center pt-16">
-                <p className="text-sm text-gray-400">Click a node to see details</p>
-                <p className="text-xs text-gray-300 mt-1">Dependencies, downstream impact, shared assets</p>
-                <div className="mt-6 text-xs text-gray-300 space-y-1">
-                  <p>Scroll to zoom</p>
-                  <p>Drag to pan</p>
+            );
+          })}
+
+          {/* Hover popup — fixed position */}
+          {popup && (
+            <div ref={popupRef}
+              onMouseLeave={() => setPopup(null)}
+              className="fixed z-50 w-72 bg-slate-800 border border-slate-600 rounded-xl shadow-2xl p-4 text-sm"
+              style={{ left: Math.min(popup.x, window.innerWidth - 300), top: Math.max(8, Math.min(popup.y, window.innerHeight - 320)) }}>
+
+              <p className="font-mono font-semibold text-slate-100 text-xs mb-3 truncate">{popupName}</p>
+
+              {/* Upstream */}
+              <div className="mb-3">
+                <p className="text-xs text-slate-400 uppercase tracking-wide mb-1.5">Depends on ({upstream.length})</p>
+                {upstream.length === 0
+                  ? <p className="text-xs text-slate-500 italic">Root node — no upstream</p>
+                  : <div className="flex flex-col gap-1">
+                      {upstream.map(u => <span key={u} className="text-xs font-mono px-2 py-1 bg-sky-900/40 border border-sky-800 rounded text-sky-300 truncate">{u}</span>)}
+                    </div>
+                }
+              </div>
+
+              {/* Downstream */}
+              <div className="mb-3">
+                <p className="text-xs text-slate-400 uppercase tracking-wide mb-1.5">Feeds into ({downstream.length})</p>
+                {downstream.length === 0
+                  ? <p className="text-xs text-slate-500 italic">Leaf node — no downstream</p>
+                  : <div className="flex flex-col gap-1">
+                      {downstream.map(d => <span key={d} className="text-xs font-mono px-2 py-1 bg-amber-900/30 border border-amber-800 rounded text-amber-300 truncate">{d}</span>)}
+                    </div>
+                }
+              </div>
+
+              {/* Failure impact */}
+              <div className={`px-3 py-2 rounded-lg border mb-3 ${downstream.length > 0 ? "bg-red-900/20 border-red-800" : "bg-slate-700/50 border-slate-600"}`}>
+                <p className={`text-xs font-medium mb-0.5 ${downstream.length > 0 ? "text-red-400" : "text-slate-400"}`}>⚡ Failure impact</p>
+                <p className={`text-xs ${downstream.length > 0 ? "text-red-300" : "text-slate-400"}`}>
+                  {downstream.length > 0
+                    ? `${downstream.length} downstream mapping${downstream.length > 1 ? "s" : ""} blocked`
+                    : "No downstream — safe to fail in isolation"}
+                </p>
+              </div>
+
+              {/* Shared assets */}
+              {assets.length > 0 && (
+                <div>
+                  <p className="text-xs text-slate-400 uppercase tracking-wide mb-1.5">Shared tables</p>
+                  {assets.map((a, i) => (
+                    <span key={i} className="text-xs font-mono px-2 py-1 bg-slate-700 border border-slate-600 rounded text-slate-300 mr-1 mb-1 inline-block">◇ {a.table_name}</span>
+                  ))}
                 </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ─── Recommendations View ────────────────────────────────
+    const REC_CATEGORY_META = {
+      CONSOLIDATION:    { color: "sky",    icon: "⊕", label: "Consolidation",     tip: "Near-duplicate mappings that can be merged into one — fewer things to convert." },
+      PARAMETERIZATION: { color: "amber",  icon: "⚙", label: "Hardcoded Values",  tip: "Hardcoded dates, values or constants that should become config — or they migrate broken." },
+      ERROR_HANDLING:   { color: "red",    icon: "⚠", label: "Error Handling",    tip: "Mappings with no error paths — cloud platforms surface failures differently than PowerCenter." },
+      ARCHITECTURE:     { color: "purple", icon: "🏗", label: "Architecture",      tip: "Pipeline structure issues — deep chains, single points of failure, stored procedure calls." },
+      COMPLEXITY:       { color: "orange", icon: "⬡", label: "Simplify First",    tip: "High-complexity mappings that won't convert cleanly 1:1 — better to simplify first." },
+      RETIREMENT:       { color: "slate",  icon: "🗄", label: "Candidates to Drop", tip: "Isolated mappings with no connections — confirm they are still used before paying to convert them." },
+      STANDARDS:        { color: "teal",   icon: "✦", label: "Naming & Standards", tip: "Inconsistent naming or conventions — standardise now so the migrated project is maintainable." },
+    };
+    const PRIORITY_META = {
+      HIGH:   { bg: "bg-red-900/30",    border: "border-red-700",    badge: "bg-red-700 text-red-100",    dot: "bg-red-400" },
+      MEDIUM: { bg: "bg-amber-900/20",  border: "border-amber-700",  badge: "bg-amber-700 text-amber-100", dot: "bg-amber-400" },
+      LOW:    { bg: "bg-slate-800",     border: "border-slate-600",  badge: "bg-slate-600 text-slate-200", dot: "bg-slate-400" },
+    };
+
+    function RecommendationsView({ jobId }) {
+      const [data, setData] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [error, setError] = useState(null);
+      const [filter, setFilter] = useState("ALL");
+      const [expanded, setExpanded] = useState({});
+
+      const load = (refresh = false) => {
+        setLoading(true); setError(null);
+        fetch(`/api/projects/${jobId}/recommendations${refresh ? "?refresh=true" : ""}`)
+          .then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.detail || "Failed")))
+          .then(d => { setData(d); setLoading(false); })
+          .catch(e => { setError(String(e)); setLoading(false); });
+      };
+
+      useEffect(() => { load(); }, [jobId]);
+
+      if (loading) return (
+        <div className="flex flex-col items-center justify-center h-64 gap-4">
+          <div className="spinner w-8 h-8 border-4 border-slate-600 border-t-sky-400 rounded-full" />
+          <p className="text-sm text-slate-400">Analysing your project for pre-migration opportunities…</p>
+          <p className="text-xs text-slate-600">AI is reviewing patterns, risk flags, and architecture</p>
+        </div>
+      );
+      if (error) return <div className="p-8 text-red-400 text-sm">Error: {error}</div>;
+      if (!data) return null;
+
+      const recs = data.recommendations || [];
+      const categories = ["ALL", ...new Set(recs.map(r => r.category))];
+      const filtered = filter === "ALL" ? recs : recs.filter(r => r.category === filter);
+      const highCount = recs.filter(r => r.priority === "HIGH").length;
+
+      const toggle = id => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+
+      return (
+        <div className="h-[calc(100vh-105px)] overflow-auto bg-slate-950 p-6">
+          {/* Header */}
+          <div className="mb-6">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-100">Pre-Migration Recommendations</h2>
+                <p className="text-sm text-slate-400 mt-0.5">
+                  {recs.length} recommendation{recs.length !== 1 ? "s" : ""} identified
+                  {highCount > 0 && <span className="ml-2 text-red-400 font-medium">· {highCount} high priority</span>}
+                </p>
+              </div>
+              <div className="text-right mt-1 flex flex-col items-end gap-1">
+                <button onClick={() => load(true)} disabled={loading}
+                  className="px-3 py-1 text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 disabled:opacity-50 transition-colors">
+                  {loading ? "Regenerating…" : "↺ Regenerate"}
+                </button>
+                {data?.cached && <p className="text-xs text-slate-600">Served from cache</p>}
+              </div>
+            </div>
+
+            {/* Priority summary bar */}
+            {recs.length > 0 && (
+              <div className="flex gap-3 mt-4">
+                {["HIGH","MEDIUM","LOW"].map(p => {
+                  const count = recs.filter(r => r.priority === p).length;
+                  if (!count) return null;
+                  const m = PRIORITY_META[p];
+                  return (
+                    <div key={p} className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border ${m.bg} ${m.border}`}>
+                      <span className={`w-2 h-2 rounded-full ${m.dot}`} />
+                      <span className="text-xs font-medium text-slate-200">{p}</span>
+                      <span className="text-xs text-slate-400">{count}</span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
+
+          {/* Category filter pills */}
+          {recs.length > 0 && (
+            <div className="flex gap-2 mb-5 flex-wrap">
+              {categories.map(cat => {
+                const meta = cat === "ALL" ? null : REC_CATEGORY_META[cat];
+                return (
+                  <button key={cat} onClick={() => setFilter(cat)}
+                    title={meta?.tip}
+                    className={`px-3 py-1 rounded-full text-xs font-medium border transition-all ${
+                      filter === cat
+                        ? "bg-sky-600 border-sky-500 text-white"
+                        : "bg-slate-800 border-slate-600 text-slate-400 hover:text-slate-200 hover:border-slate-500"
+                    }`}>
+                    {meta ? `${meta.icon} ${meta.label}` : `All (${recs.length})`}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Recommendation cards */}
+          {filtered.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-center">
+              <p className="text-3xl mb-3">✅</p>
+              <p className="text-slate-300 font-medium">No recommendations in this category</p>
+              <p className="text-slate-500 text-sm mt-1">Your project looks clean for migration</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filtered.map(rec => {
+                const pm = PRIORITY_META[rec.priority] || PRIORITY_META.LOW;
+                const cm = REC_CATEGORY_META[rec.category] || { icon: "◉", label: rec.category };
+                const isOpen = expanded[rec.id];
+                return (
+                  <div key={rec.id} className={`rounded-xl border ${pm.border} ${pm.bg} overflow-hidden`}>
+                    {/* Card header — always visible */}
+                    <button className="w-full text-left px-5 py-4 flex items-start gap-4"
+                      onClick={() => toggle(rec.id)}>
+                      <div className="mt-0.5 flex-shrink-0">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold ${pm.badge}`}>
+                          {rec.priority}
+                        </span>
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-0.5">
+                          <span className="text-xs text-slate-400">{cm.icon} {cm.label}</span>
+                        </div>
+                        <p className="text-sm font-medium text-slate-100 leading-snug">{rec.title}</p>
+                        {rec.estimated_impact && (
+                          <p className="text-xs text-slate-400 mt-1">💡 {rec.estimated_impact}</p>
+                        )}
+                      </div>
+                      <span className="text-slate-500 flex-shrink-0 mt-1">{isOpen ? "▲" : "▼"}</span>
+                    </button>
+
+                    {/* Expanded detail */}
+                    {isOpen && (
+                      <div className="px-5 pb-5 border-t border-slate-700/50 pt-4">
+                        <p className="text-sm text-slate-300 leading-relaxed mb-4">{rec.description}</p>
+
+                        {rec.affected && rec.affected.length > 0 && (
+                          <div>
+                            <p className="text-xs text-slate-500 uppercase tracking-wide mb-2">
+                              Affected mappings ({rec.affected.length})
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {rec.affected.map((name, i) => (
+                                <span key={i} className="px-2 py-1 text-xs font-mono bg-slate-900 border border-slate-700 rounded text-slate-300">
+                                  {name}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       );
     }
@@ -928,17 +1714,17 @@
           .catch(() => setLoading(false));
       };
 
-      const BAND_COLORS = { HIGH: "#ef4444", MEDIUM: "#f59e0b", LOW: "#22c55e" };
-      const PLAT_COLORS = { dbt: "#3b82f6", pyspark: "#8b5cf6", python: "#f97316" };
+      const BAND_COLORS = { HIGH: "#f87171", MEDIUM: "#fbbf24", LOW: "#4ade80" };
+      const PLAT_COLORS = { dbt: "#38bdf8", pyspark: "#818cf8", python: "#fb923c" };
 
       return (
         <div className="p-6 max-w-6xl mx-auto">
-          <h2 className="text-lg font-semibold text-gray-900 mb-1">Programme Portfolio</h2>
-          <p className="text-sm text-gray-500 mb-6">Cross-project aggregate view. Set <code>project.programme</code> in your project YAML to group projects.</p>
+          <h2 className="text-lg font-semibold text-slate-100 mb-1">Programme Portfolio</h2>
+          <p className="text-sm text-slate-400 mb-6">Cross-project aggregate view. Set <code>project.programme</code> in your project YAML to group projects.</p>
 
-          {programmes === null && <div className="text-gray-400 text-sm">Loading…</div>}
+          {programmes === null && <div className="text-slate-500 text-sm">Loading…</div>}
           {programmes && programmes.length === 0 && (
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm text-amber-800">
+            <div className="bg-amber-900/20 border border-amber-700 rounded-lg p-4 text-sm text-amber-800">
               No programme groupings found. Add <code>programme: "My Programme"</code> to your project YAML under the <code>project:</code> key.
             </div>
           )}
@@ -947,22 +1733,22 @@
             <div className="grid grid-cols-3 gap-4 mb-6">
               {programmes.map(p => (
                 <button key={p.name} onClick={() => loadProgramme(p.name)}
-                  className={`text-left p-4 rounded-lg border transition-colors ${selected === p.name ? "border-blue-500 bg-blue-50" : "border-gray-200 bg-white hover:border-blue-300"}`}>
-                  <div className="font-medium text-gray-900">{p.name}</div>
-                  <div className="text-sm text-gray-500 mt-1">{p.project_count} project{p.project_count !== 1 ? "s" : ""}</div>
-                  <div className="text-xs text-gray-400 mt-1 truncate">{(p.projects || []).join(", ")}</div>
+                  className={`text-left p-4 rounded-lg border transition-colors ${selected === p.name ? "border-sky-400 bg-sky-900/30" : "border-slate-700 bg-slate-800 hover:border-sky-600"}`}>
+                  <div className="font-medium text-slate-100">{p.name}</div>
+                  <div className="text-sm text-slate-400 mt-1">{p.project_count} project{p.project_count !== 1 ? "s" : ""}</div>
+                  <div className="text-xs text-slate-500 mt-1 truncate">{(p.projects || []).join(", ")}</div>
                 </button>
               ))}
             </div>
           )}
 
-          {loading && <div className="flex justify-center py-8"><div className="spinner w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full" /></div>}
+          {loading && <div className="flex justify-center py-8"><div className="spinner w-8 h-8 border-4 border-sky-700 border-t-blue-600 rounded-full" /></div>}
 
           {detail && !loading && (
             <div>
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-base font-semibold text-gray-900">{detail.programme}</h3>
-                <span className="text-sm text-gray-500">{detail.project_count} project{detail.project_count !== 1 ? "s" : ""}</span>
+                <h3 className="text-base font-semibold text-slate-100">{detail.programme}</h3>
+                <span className="text-sm text-slate-400">{detail.project_count} project{detail.project_count !== 1 ? "s" : ""}</span>
               </div>
 
               {/* Programme totals */}
@@ -973,22 +1759,22 @@
                   ["SCD2 Mappings", detail.totals.scd2_mapping_count],
                   ["Projects", detail.project_count],
                 ].map(([label, val]) => (
-                  <div key={label} className="bg-white rounded-lg border border-gray-200 p-4">
-                    <div className="text-2xl font-bold text-gray-900">{val}</div>
-                    <div className="text-xs text-gray-500 mt-1">{label}</div>
+                  <div key={label} className="bg-slate-800 rounded-lg border border-slate-700 p-4">
+                    <div className="text-2xl font-bold text-slate-100">{val}</div>
+                    <div className="text-xs text-slate-400 mt-1">{label}</div>
                   </div>
                 ))}
               </div>
 
               {/* Complexity breakdown */}
               {detail.totals.complexity_breakdown && Object.keys(detail.totals.complexity_breakdown).length > 0 && (
-                <div className="bg-white rounded-lg border border-gray-200 p-4 mb-4">
-                  <div className="text-sm font-medium text-gray-700 mb-3">Complexity Distribution</div>
+                <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-4">
+                  <div className="text-sm font-medium text-slate-300 mb-3">Complexity Distribution</div>
                   <div className="flex gap-4 flex-wrap">
                     {Object.entries(detail.totals.complexity_breakdown).map(([band, cnt]) => (
                       <div key={band} className="flex items-center gap-2">
                         <div className="w-3 h-3 rounded-full" style={{backgroundColor: BAND_COLORS[band] || "#94a3b8"}} />
-                        <span className="text-sm text-gray-700">{band}: <span className="font-semibold">{cnt}</span></span>
+                        <span className="text-sm text-slate-300">{band}: <span className="font-semibold">{cnt}</span></span>
                       </div>
                     ))}
                   </div>
@@ -997,13 +1783,13 @@
 
               {/* Platform breakdown */}
               {detail.totals.platform_breakdown && Object.keys(detail.totals.platform_breakdown).length > 0 && (
-                <div className="bg-white rounded-lg border border-gray-200 p-4 mb-6">
-                  <div className="text-sm font-medium text-gray-700 mb-3">Target Platform Mix</div>
+                <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-6">
+                  <div className="text-sm font-medium text-slate-300 mb-3">Target Platform Mix</div>
                   <div className="flex gap-4 flex-wrap">
                     {Object.entries(detail.totals.platform_breakdown).map(([plat, cnt]) => (
                       <div key={plat} className="flex items-center gap-2">
                         <div className="w-3 h-3 rounded-full" style={{backgroundColor: PLAT_COLORS[plat] || "#94a3b8"}} />
-                        <span className="text-sm text-gray-700">{plat}: <span className="font-semibold">{cnt}</span></span>
+                        <span className="text-sm text-slate-300">{plat}: <span className="font-semibold">{cnt}</span></span>
                       </div>
                     ))}
                   </div>
@@ -1011,22 +1797,22 @@
               )}
 
               {/* Per-project table */}
-              <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
+              <div className="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden">
                 <table className="w-full text-sm">
-                  <thead className="bg-gray-50 border-b border-gray-200">
+                  <thead className="bg-slate-900 border-b border-slate-700">
                     <tr>{["Project", "Status", "Mappings", "Est. Hours", "Scope Reduction", "SCD2"].map(h =>
-                      <th key={h} className="text-left px-4 py-3 text-xs font-medium text-gray-500 uppercase">{h}</th>
+                      <th key={h} className="text-left px-4 py-3 text-xs font-medium text-slate-400 uppercase">{h}</th>
                     )}</tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {(detail.projects || []).map(p => (
-                      <tr key={p.job_id} className="hover:bg-gray-50">
-                        <td className="px-4 py-3 font-medium text-gray-900">{p.project_name}</td>
-                        <td className="px-4 py-3"><span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${p.status === "APPROVED" ? "bg-green-100 text-green-700" : p.status === "AWAITING_REVIEW" ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-600"}`}>{p.status}</span></td>
-                        <td className="px-4 py-3 text-gray-700">{p.total_mappings}</td>
-                        <td className="px-4 py-3 text-gray-700">{p.estimated_hours}h</td>
-                        <td className="px-4 py-3 text-gray-700">{p.scope_reduction_pct}%</td>
-                        <td className="px-4 py-3 text-gray-700">{p.scd2_mapping_count}</td>
+                      <tr key={p.job_id} className="hover:bg-slate-700">
+                        <td className="px-4 py-3 font-medium text-slate-100">{p.project_name}</td>
+                        <td className="px-4 py-3"><span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${p.status === "APPROVED" ? "bg-green-900/40 text-green-400" : p.status === "AWAITING_REVIEW" ? "bg-sky-900/30 text-sky-300" : "bg-slate-700 text-slate-400"}`}>{p.status}</span></td>
+                        <td className="px-4 py-3 text-slate-300">{p.total_mappings}</td>
+                        <td className="px-4 py-3 text-slate-300">{p.estimated_hours}h</td>
+                        <td className="px-4 py-3 text-slate-300">{p.scope_reduction_pct}%</td>
+                        <td className="px-4 py-3 text-slate-300">{p.scd2_mapping_count}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1038,224 +1824,457 @@
       );
     }
 
-    // ─── Login Page (v1.6) ──────────────────────────────────
-    function LoginPage({ onLogin }) {
-      const [username, setUsername] = React.useState("");
-      const [password, setPassword] = React.useState("");
-      const [error, setError] = React.useState(null);
-      const [loading, setLoading] = React.useState(false);
+    // ─── AI Chat View ───────────────────────────────────────
+    function ChatView({ jobId, jobStatus }) {
+      const [messages, setMessages] = useState([]);
+      const [input, setInput] = useState("");
+      const [sending, setSending] = useState(false);
+      const [typing, setTyping] = useState(false);
+      const [error, setError] = useState(null);
+      const [username, setUsername] = useState(() => localStorage.getItem("chat_username") || "");
+      const bottomRef = useRef(null);
 
-      async function handleSubmit(e) {
-        e.preventDefault();
-        setError(null);
-        setLoading(true);
+      const loadHistory = useCallback(async () => {
+        if (!jobId) return;
         try {
-          const r = await fetch(`${API}/auth/login`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ username, password }),
-          });
-          if (!r.ok) {
-            const body = await r.json().catch(() => ({}));
-            throw new Error(body.detail || "Login failed");
-          }
-          const data = await r.json();
-          localStorage.setItem("ipa_token", data.access_token);
-          onLogin(data.user);
-        } catch (err) {
-          setError(err.message);
-        } finally {
-          setLoading(false);
+          const data = await fetchJSON(`/projects/${jobId}/chat/history`);
+          setMessages(data.messages || []);
+        } catch (e) {
+          setError(e.message);
         }
-      }
+      }, [jobId]);
+
+      useEffect(() => { loadHistory(); }, [loadHistory]);
+      useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, typing]);
+
+      const saveUsername = (v) => { setUsername(v); localStorage.setItem("chat_username", v); };
+
+      const send = async () => {
+        if (!input.trim() || !username.trim() || sending) return;
+        const text = input.trim();
+        setInput("");
+        setSending(true);
+        setError(null);
+        setMessages(prev => [...prev, { role: "user", content: text, sender: username }]);
+        setTyping(true);
+        try {
+          const resp = await postJSON(`/projects/${jobId}/chat`, { message: text, sender: username });
+          setTyping(false);
+          setMessages(prev => [...prev, { role: "assistant", content: resp.content || "" }]);
+        } catch (e) {
+          setTyping(false);
+          setError(e.message);
+        } finally {
+          setSending(false);
+        }
+      };
+
+      const clearHistory = async () => {
+        if (!window.confirm("Clear all chat history for this job?")) return;
+        try {
+          const r = await fetch(`${API}/projects/${jobId}/chat`, { method: "DELETE" });
+          if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+          setMessages([]);
+        } catch (e) {
+          setError(e.message);
+        }
+      };
 
       return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-          <div className="bg-white rounded-xl shadow-lg p-8 w-full max-w-sm">
-            <h1 className="text-xl font-semibold text-gray-900 mb-1">InformaticaProjectAnalysis</h1>
-            <p className="text-sm text-gray-500 mb-6">Sign in to continue</p>
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-gray-700 mb-1">Username</label>
-                <input autoFocus value={username} onChange={e => setUsername(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="your.name" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-700 mb-1">Password</label>
-                <input type="password" value={password} onChange={e => setPassword(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="••••••••" />
-              </div>
-              {error && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2">{error}</p>}
-              <button type="submit" disabled={loading || !username || !password}
-                className="w-full bg-blue-600 text-white text-sm font-medium py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
-                {loading ? "Signing in…" : "Sign in"}
+        <div className="flex flex-col h-[calc(100vh-105px)] p-6 gap-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-semibold text-sky-400">AI Chat</h2>
+              <p className="text-xs text-slate-500 mt-0.5">Ask questions about this analysis job</p>
+            </div>
+            <div className="flex items-center gap-3">
+              <input
+                type="text"
+                value={username}
+                onChange={e => saveUsername(e.target.value)}
+                placeholder="Your name"
+                className="px-2 py-1 text-xs bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded w-32"
+              />
+              <button onClick={clearHistory}
+                className="px-3 py-1 text-xs text-slate-400 border border-slate-700 rounded hover:bg-slate-700">
+                Clear history
               </button>
-            </form>
+            </div>
+          </div>
+
+          <div className="flex-1 bg-slate-800 rounded-lg border border-slate-700 overflow-y-auto p-4 space-y-3">
+            {messages.length === 0 && (
+              <div className="flex items-center justify-center h-full text-slate-500 text-sm">
+                No messages yet. Ask a question about the project analysis.
+              </div>
+            )}
+            {messages.map((m, i) => (
+              <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+                <div className={`max-w-[70%] px-3 py-2 rounded-lg text-sm ${
+                  m.role === "user"
+                    ? "bg-sky-900/40 text-sky-100 border border-sky-800"
+                    : "bg-slate-700 text-slate-200 border border-slate-600"
+                }`}>
+                  {m.role === "user" && m.sender && (
+                    <p className="text-xs text-sky-400 font-medium mb-1">{m.sender}</p>
+                  )}
+                  <p className="whitespace-pre-wrap">{m.content}</p>
+                </div>
+              </div>
+            ))}
+            {typing && (
+              <div className="flex justify-start">
+                <div className="bg-slate-700 border border-slate-600 px-3 py-2 rounded-lg text-slate-400 text-sm">
+                  <span className="animate-pulse">AI is typing…</span>
+                </div>
+              </div>
+            )}
+            <div ref={bottomRef} />
+          </div>
+
+          {error && <p className="text-xs text-red-400">{error}</p>}
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && !e.shiftKey && send()}
+              placeholder={username.trim() ? "Ask about the analysis…" : "Set your name above first"}
+              disabled={!username.trim() || sending}
+              className="flex-1 px-3 py-2 text-sm bg-slate-700 border border-slate-600 text-slate-100 placeholder-slate-500 rounded-lg focus:ring-2 focus:ring-sky-500 outline-none disabled:opacity-50"
+            />
+            <button onClick={send} disabled={!input.trim() || !username.trim() || sending}
+              className="px-4 py-2 text-sm font-medium text-white bg-sky-500 rounded-lg hover:bg-sky-600 disabled:opacity-50">
+              {sending ? "…" : "Send"}
+            </button>
           </div>
         </div>
       );
     }
 
-    // ─── User Management (v1.6, TECH_LEAD only) ─────────────
-    function UserManagement({ currentUser }) {
-      const [users, setUsers] = React.useState(null);
-      const [creating, setCreating] = React.useState(false);
-      const [form, setForm] = React.useState({ username: "", password: "", role: "ANALYST", display_name: "" });
-      const [formError, setFormError] = React.useState(null);
-      const [loading, setLoading] = React.useState(false);
-
-      const ROLES = ["TECH_LEAD", "MANAGER", "DEVELOPER", "ANALYST"];
-      const ROLE_COLORS = {
-        TECH_LEAD: "bg-purple-100 text-purple-700",
-        MANAGER: "bg-blue-100 text-blue-700",
-        DEVELOPER: "bg-green-100 text-green-700",
-        ANALYST: "bg-gray-100 text-gray-700",
+    // ─── Flowchart primitives ────────────────────────────────
+    function FlowNode({ label, sub, color = "sky", shape = "box", small = false }) {
+      const colors = {
+        sky:    "bg-sky-900/40 border-sky-600 text-sky-300",
+        indigo: "bg-indigo-900/40 border-indigo-600 text-indigo-300",
+        green:  "bg-green-900/40 border-green-600 text-green-300",
+        amber:  "bg-amber-900/40 border-amber-600 text-amber-300",
+        red:    "bg-red-900/40 border-red-600 text-red-300",
+        slate:  "bg-slate-700/60 border-slate-500 text-slate-300",
+        purple: "bg-purple-900/40 border-purple-600 text-purple-300",
       };
-
-      React.useEffect(() => {
-        fetchJSON("/users").then(setUsers).catch(() => setUsers([]));
-      }, []);
-
-      async function handleCreate(e) {
-        e.preventDefault();
-        setFormError(null);
-        setLoading(true);
-        try {
-          await postJSON("/users", form);
-          const updated = await fetchJSON("/users");
-          setUsers(updated);
-          setCreating(false);
-          setForm({ username: "", password: "", role: "ANALYST", display_name: "" });
-        } catch (err) {
-          setFormError(err.message);
-        } finally {
-          setLoading(false);
-        }
+      const base = `border ${colors[color]} flex flex-col items-center justify-center text-center px-3 py-2 ${small ? "text-xs" : "text-sm font-medium"}`;
+      const radius = shape === "diamond" ? "rotate-45 w-20 h-20" : shape === "pill" ? "rounded-full px-4 py-1.5" : "rounded-lg";
+      if (shape === "diamond") {
+        return (
+          <div className="flex items-center justify-center w-24 h-24">
+            <div className={`${base} ${radius} w-full h-full`}>
+              <span className="-rotate-45 text-xs leading-tight">{label}</span>
+            </div>
+          </div>
+        );
       }
+      return (
+        <div className={`${base} ${radius} min-w-[100px]`}>
+          <span>{label}</span>
+          {sub && <span className="text-xs opacity-60 mt-0.5">{sub}</span>}
+        </div>
+      );
+    }
+    const FlowArrow = ({ label, dir = "down" }) => (
+      <div className={`flex ${dir === "right" ? "items-center gap-1" : "flex-col items-center"} flex-shrink-0`}>
+        {dir === "down" ? (
+          <>
+            <div className="w-px h-5 bg-slate-600" />
+            {label && <span className="text-xs text-slate-500 mb-0.5">{label}</span>}
+            <div className="text-slate-500 leading-none">▼</div>
+          </>
+        ) : (
+          <>
+            <div className="h-px w-5 bg-slate-600" />
+            {label && <span className="text-xs text-slate-500">{label}</span>}
+            <div className="text-slate-500 leading-none">▶</div>
+          </>
+        )}
+      </div>
+    );
 
-      async function toggleActive(u) {
-        try {
-          if (!u.is_active) {
-            await patchJSON(`/users/${u.user_id}`, { is_active: true });
-          } else {
-            await deleteJSON(`/users/${u.user_id}`);
-          }
-          const updated = await fetchJSON("/users");
-          setUsers(updated);
-        } catch (err) {
-          alert(err.message);
-        }
-      }
+    // ─── Help / Instructions View ───────────────────────────
+    function HelpView() {
+      const sections = [
+        {
+          title: "Getting Started",
+          icon: "🚀",
+          steps: [
+            { step: "1. Prepare project config", desc: "Create a YAML project config file that points at your Informatica XML export folder. See the example below." },
+            { step: "2. Enter config path", desc: "On the home screen, enter the absolute path to your .yaml file and click Analyze." },
+            { step: "3. Wait for analysis", desc: "The pipeline parses all XML mappings, groups them by transformation pattern, estimates effort, and runs AI enhancement. This typically takes 1-3 minutes." },
+            { step: "4. Review results", desc: "Navigate through the tabs: Dashboard for the overview, Pattern Groups to inspect groupings, Dependency Graph for execution order." },
+            { step: "5. Approve or reject", desc: "The Tech Lead uses the Strategy Review Gate on the Dashboard to approve. Approval unlocks the PDF report and Excel export." },
+          ]
+        },
+        {
+          title: "Project Config YAML",
+          icon: "📄",
+          code: `project:
+  name: "My Migration Project"
+  programme: "DataMigration-2026"   # optional programme grouping
 
-      async function changeRole(u, newRole) {
-        try {
-          await patchJSON(`/users/${u.user_id}`, { role: newRole });
-          const updated = await fetchJSON("/users");
-          setUsers(updated);
-        } catch (err) {
-          alert(err.message);
-        }
-      }
+source:
+  type: folder
+  location: /path/to/informatica/xmls
+  include_globs:
+    - "**/*.xml"
+  exclude_globs:
+    - "**/archived/**"
+
+settings:
+  ai_risk_analysis: true
+  detect_duplicates: true
+  name_groups: true
+  calibrate_effort: true
+  detect_anomalies: true
+  generate_reviewer_brief: true
+  generate_strategy_narrative: true
+  chat_enabled: true
+
+effort:
+  hours_per_mapping_base: 4
+  complexity_multipliers:
+    LOW: 1.0
+    MEDIUM: 2.0
+    HIGH: 4.0`
+        },
+        {
+          title: "Tab Guide",
+          icon: "🗂️",
+          items: [
+            { label: "Dashboard", desc: "KPI cards, complexity/confidence charts, pattern groups table, AI Reviewer Brief, Anomaly Report, and the Review Gate." },
+            { label: "Pattern Groups", desc: "Deep-dive into each group: spine signature, all member mappings with AI risk flags, duplicate indicators, confidence per mapping, and override controls (Confirm / Individualize / Move)." },
+            { label: "Dependency Graph", desc: "Interactive vis-network graph showing mapping dependencies across execution stages. Click a node to see upstream/downstream impact and shared assets." },
+            { label: "Portfolio", desc: "Cross-project aggregate view. Requires project.programme set in your YAML. Shows totals, complexity/platform breakdown, and per-project table." },
+            { label: "💬 AI Chat", desc: "Ask free-form questions about the analysis. The AI has full context of all pattern groups, risk flags, effort estimates, and anomalies. Set your name before sending." },
+          ]
+        },
+        {
+          title: "Override Controls",
+          icon: "🔧",
+          items: [
+            { label: "Confirm", desc: "Explicitly confirm a mapping belongs in this group. Locks it in place during re-analysis." },
+            { label: "Individualize", desc: "Remove a mapping from the group. It becomes a Unique Mapping requiring individual design." },
+            { label: "Move to...", desc: "Reassign a mapping to a different pattern group." },
+            { label: "Reviewer Notes", desc: "Add freetext notes to any group. Notes persist and are included in the PDF report." },
+          ]
+        },
+        {
+          title: "AI Features (v1.8)",
+          icon: "🤖",
+          items: [
+            { label: "Risk Analysis", desc: "Each mapping is scanned for risk flags (HARDCODED_DATE, COMPLEX_SQL, MISSING_ERROR_HANDLER, etc.). Visible as red tags in the Pattern Groups member table." },
+            { label: "Duplicate Detection", desc: "Mappings with near-identical logic are flagged with a purple 'dup' badge. Reduces redundant conversion work." },
+            { label: "Group Naming", desc: "AI assigns human-readable names and descriptions to pattern groups (e.g. 'Daily Sales Extract' instead of 'GRP-004')." },
+            { label: "Effort Calibration", desc: "Base effort estimates are refined by AI based on actual transformation complexity. Feeds the Tech Lead effort summary." },
+            { label: "Anomaly Detection", desc: "Statistical outliers — unusually large/small mappings, outlier effort estimates — are surfaced in the Dashboard Anomaly panel." },
+            { label: "Reviewer Brief", desc: "Auto-generated Tech Lead checklist: weak-confidence groups, high-risk unique mappings, top risk types across the project." },
+            { label: "Strategy Narrative", desc: "Executive summary paragraph included in the PDF report explaining the migration approach." },
+            { label: "AI Chat", desc: "Multi-turn Q&A assistant grounded in all project data. Remembers last 20 turns of conversation." },
+          ]
+        },
+        {
+          title: "Exports",
+          icon: "📥",
+          items: [
+            { label: "Strategy JSON", desc: "Full structured output including all groups, mappings, effort, dependencies, and AI annotations." },
+            { label: "Strategy Excel (.xlsx)", desc: "Multi-sheet workbook: Executive Summary, Pattern Groups, Unique Mappings, Execution Order, Assignment Sheet." },
+            { label: "PDF Report", desc: "Formatted PDF with Executive Summary section and Tech Lead Detail section including anomaly table, reviewer brief appendix, and strategy narrative." },
+          ]
+        },
+        {
+          title: "Environment Variables",
+          icon: "⚙️",
+          code: `ANTHROPIC_API_KEY=sk-ant-...   # required for AI features
+CLAUDE_MODEL=claude-3-5-haiku-20241022  # or claude-3-5-sonnet-...
+AI_RISK_ANALYSIS=true
+DETECT_DUPLICATES=true
+NAME_GROUPS=true
+CALIBRATE_EFFORT=true
+DETECT_ANOMALIES=true
+GENERATE_REVIEWER_BRIEF=true
+GENERATE_STRATEGY_NARRATIVE=true
+CHAT_ENABLED=true
+CHAT_HISTORY_LIMIT=100
+DB_PATH=./data/jobs.db
+OUTPUT_DIR=./output
+PORT=8090
+LOG_LEVEL=INFO`
+        },
+      ];
 
       return (
         <div className="p-6 max-w-4xl mx-auto">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h2 className="text-lg font-semibold text-gray-900">User Management</h2>
-              <p className="text-sm text-gray-500">Manage who has access and what they can do</p>
-            </div>
-            <button onClick={() => setCreating(true)}
-              className="bg-blue-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-blue-700">
-              + Add User
-            </button>
+          <div className="mb-8">
+            <h2 className="text-2xl font-bold text-sky-400 mb-2">User Guide</h2>
+            <p className="text-slate-400">InformaticaProjectAnalysis v1.8 · Pre-conversion analysis for Informatica → cloud-native migration</p>
           </div>
 
-          {creating && (
-            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
-              <h3 className="text-sm font-medium text-blue-900 mb-3">New User</h3>
-              <form onSubmit={handleCreate} className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-gray-600 mb-1">Username</label>
-                  <input value={form.username} onChange={e => setForm({ ...form, username: e.target.value })}
-                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm" placeholder="jane.smith" />
-                </div>
-                <div>
-                  <label className="block text-xs text-gray-600 mb-1">Password</label>
-                  <input type="password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })}
-                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm" placeholder="min 8 chars" />
-                </div>
-                <div>
-                  <label className="block text-xs text-gray-600 mb-1">Role</label>
-                  <select value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}
-                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm">
-                    {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-gray-600 mb-1">Display name (optional)</label>
-                  <input value={form.display_name} onChange={e => setForm({ ...form, display_name: e.target.value })}
-                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm" placeholder="Jane Smith" />
-                </div>
-                {formError && <div className="col-span-2 text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2">{formError}</div>}
-                <div className="col-span-2 flex gap-2">
-                  <button type="submit" disabled={loading || !form.username || !form.password}
-                    className="bg-blue-600 text-white text-sm px-4 py-1.5 rounded hover:bg-blue-700 disabled:opacity-50">
-                    {loading ? "Creating…" : "Create"}
-                  </button>
-                  <button type="button" onClick={() => { setCreating(false); setFormError(null); }}
-                    className="text-sm text-gray-500 px-4 py-1.5 rounded hover:bg-gray-100">Cancel</button>
-                </div>
-              </form>
+          {/* ── Flowchart 1: User Workflow ── */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 mb-6">
+            <h3 className="text-base font-semibold text-slate-100 mb-5 flex items-center gap-2">
+              <span>🧭</span> User Workflow
+            </h3>
+            <div className="flex items-center gap-2 flex-wrap justify-center">
+              <FlowNode label="Create YAML" sub="project config" color="slate" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Enter path" sub="home screen" color="sky" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Run Analysis" sub="click Analyze" color="sky" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Watch Progress" sub="SSE stream" color="slate" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Review Dashboard" sub="KPIs + charts" color="indigo" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Inspect Groups" sub="risk flags, dups" color="indigo" />
+              <FlowArrow dir="right" />
+              <FlowNode label="Check Graph" sub="exec order" color="indigo" />
+              <FlowArrow dir="right" />
+              <FlowNode label="AI Chat" sub="ask questions" color="purple" />
             </div>
-          )}
+            <div className="flex justify-center mt-4">
+              <div className="flex items-center gap-2">
+                <div className="w-24 text-center text-xs text-slate-500">↑ from Inspect Groups</div>
+                <div className="flex flex-col items-center gap-2 mt-2">
+                  <div className="flex items-center gap-4">
+                    <div className="flex flex-col items-center">
+                      <FlowArrow dir="down" label="Approve" />
+                      <FlowNode label="Download" sub="PDF / Excel / JSON" color="green" />
+                    </div>
+                    <div className="flex flex-col items-center">
+                      <FlowArrow dir="down" label="Reject" />
+                      <FlowNode label="Re-run" sub="with notes" color="red" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 text-center mt-4">
+              The Review Gate on the Dashboard is the approval checkpoint — only a Tech Lead can approve. All exports unlock after approval.
+            </p>
+          </div>
 
-          {users === null ? (
-            <div className="text-sm text-gray-400 text-center py-8">Loading…</div>
-          ) : (
-            <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
-              <table className="w-full text-sm">
-                <thead className="bg-gray-50 border-b border-gray-200">
-                  <tr>{["Username", "Display Name", "Role", "Status", "Last Login", "Actions"].map(h =>
-                    <th key={h} className="text-left px-4 py-3 text-xs font-medium text-gray-500 uppercase">{h}</th>
-                  )}</tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {users.map(u => (
-                    <tr key={u.user_id} className={u.is_active ? "hover:bg-gray-50" : "opacity-50 bg-gray-50"}>
-                      <td className="px-4 py-3 font-mono text-xs text-gray-700">{u.username}</td>
-                      <td className="px-4 py-3 text-gray-700">{u.display_name || "—"}</td>
-                      <td className="px-4 py-3">
-                        {u.user_id === currentUser.user_id ? (
-                          <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${ROLE_COLORS[u.role]}`}>{u.role}</span>
-                        ) : (
-                          <select value={u.role} onChange={e => changeRole(u, e.target.value)}
-                            className={`text-xs font-medium rounded px-2 py-0.5 border-0 ${ROLE_COLORS[u.role]} cursor-pointer`}>
-                            {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
-                          </select>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`inline-block px-2 py-0.5 rounded text-xs ${u.is_active ? "bg-green-100 text-green-700" : "bg-red-100 text-red-600"}`}>
-                          {u.is_active ? "Active" : "Inactive"}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-gray-400">{u.last_login_at ? new Date(u.last_login_at).toLocaleString() : "Never"}</td>
-                      <td className="px-4 py-3">
-                        {u.user_id !== currentUser.user_id && (
-                          <button onClick={() => toggleActive(u)}
-                            className={`text-xs ${u.is_active ? "text-red-500 hover:text-red-700" : "text-green-500 hover:text-green-700"}`}>
-                            {u.is_active ? "Deactivate" : "Reactivate"}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {/* ── Flowchart 2: System Pipeline ── */}
+          <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 mb-6">
+            <h3 className="text-base font-semibold text-slate-100 mb-5 flex items-center gap-2">
+              <span>⚙️</span> Analysis Pipeline (what runs when you click Analyze)
+            </h3>
+            {/* Phase 1 */}
+            <div className="mb-4">
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 1 — Parse</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <FlowNode label="Informatica XMLs" sub=".xml files" color="slate" />
+                <FlowArrow dir="right" />
+                <FlowNode label="Source Resolver" sub="folder / git / zip" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="XML Parser" sub="ThreadPoolExecutor" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="MappingParseResult" sub="spine, ports, SQL, effort" color="indigo" small />
+              </div>
             </div>
-          )}
+            {/* Phase 2 */}
+            <div className="mb-4">
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 2 — Group</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <FlowNode label="MappingParseResult[]" color="indigo" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="Spine Extractor" sub="transformation sequence" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="Pattern Grouper" sub="spine similarity" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="Dependency Graph" sub="stage ordering" color="sky" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="PatternGroup[]" sub="+ UniqueMappings" color="indigo" small />
+              </div>
+            </div>
+            {/* Phase 3 — AI */}
+            <div className="mb-4">
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 3 — AI Enhancement (parallel agents)</p>
+              <div className="flex gap-2 flex-wrap justify-center">
+                {[
+                  { label: "Risk Analyst", sub: "ai_risk_flags", color: "red" },
+                  { label: "Dup Detector", sub: "likely_duplicate_of", color: "purple" },
+                  { label: "Group Namer", sub: "ai_name + description", color: "sky" },
+                  { label: "Effort Calibrator", sub: "calibrated_effort_hours", color: "amber" },
+                  { label: "Anomaly Detector", sub: "anomaly_report", color: "amber" },
+                  { label: "Reviewer Brief", sub: "reviewer_brief", color: "indigo" },
+                  { label: "Strategy Narrator", sub: "strategy_narrative", color: "indigo" },
+                ].map((n, i) => (
+                  <FlowNode key={i} label={n.label} sub={n.sub} color={n.color} small />
+                ))}
+              </div>
+            </div>
+            {/* Phase 4 */}
+            <div>
+              <p className="text-xs text-slate-500 uppercase tracking-widest mb-3 font-mono">Phase 4 — Strategy + Gate</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <FlowNode label="StrategyDocument" sub="JSON assembled" color="indigo" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="SQLite persist" sub="full job state" color="slate" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="AWAITING_REVIEW" sub="Tech Lead gate" color="amber" small />
+                <FlowArrow dir="right" />
+                <FlowNode label="APPROVED" sub="exports unlocked" color="green" small />
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 text-center mt-5">
+              All AI agents are non-fatal — if an agent fails the pipeline continues. Requires <code className="bg-slate-900 px-1 rounded">ANTHROPIC_API_KEY</code> in environment.
+            </p>
+          </div>
+
+          <div className="space-y-6">
+            {sections.map((s, si) => (
+              <div key={si} className="bg-slate-800 rounded-lg border border-slate-700">
+                <div className="px-6 py-4 border-b border-slate-700 flex items-center gap-3">
+                  <span className="text-2xl">{s.icon}</span>
+                  <h3 className="text-base font-semibold text-slate-100">{s.title}</h3>
+                </div>
+                <div className="px-6 py-4">
+                  {s.steps && (
+                    <div className="space-y-4">
+                      {s.steps.map((item, i) => (
+                        <div key={i} className="flex gap-4">
+                          <div className="flex-shrink-0 w-8 h-8 rounded-full bg-sky-900/40 border border-sky-700 flex items-center justify-center text-sky-400 text-sm font-bold">{i + 1}</div>
+                          <div>
+                            <p className="text-sm font-medium text-slate-200">{item.step.replace(/^\d+\. /, "")}</p>
+                            <p className="text-sm text-slate-400 mt-0.5">{item.desc}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {s.code && (
+                    <pre className="bg-slate-900 rounded border border-slate-700 p-4 text-xs font-mono text-green-400 overflow-x-auto leading-relaxed">{s.code}</pre>
+                  )}
+                  {s.items && (
+                    <div className="space-y-3">
+                      {s.items.map((item, i) => (
+                        <div key={i} className="flex gap-3">
+                          <span className="flex-shrink-0 mt-0.5 w-2 h-2 rounded-full bg-sky-400 mt-2" />
+                          <div>
+                            <span className="text-sm font-medium text-slate-200">{item.label}</span>
+                            <span className="text-sm text-slate-400 ml-2">— {item.desc}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-8 bg-slate-800 rounded-lg border border-sky-700/50 p-5">
+            <p className="text-xs text-slate-400 text-center">InformaticaProjectAnalysis v1.8.0 · Built with FastAPI + React 18 + Claude AI</p>
+          </div>
         </div>
       );
     }
@@ -1271,39 +2290,35 @@
       const [loading, setLoading] = useState(false);
       const [progress, setProgress] = useState(null);
       const [analysisReady, setAnalysisReady] = useState(false);
+      const [aiEnabled, setAiEnabled] = useState(true);
+      const [bannerDismissed, setBannerDismissed] = useState(false);
+      const [notifications, setNotifications] = useState([]);
+      const [notifOpen, setNotifOpen] = useState(false);
+      const [readIds, setReadIds] = useState(() => {
+        try { return new Set(JSON.parse(localStorage.getItem("readNotifs") || "[]")); }
+        catch { return new Set(); }
+      });
       const esRef = useRef(null);
 
-      // v1.6: Auth state — null = loading, false = not logged in, object = user
-      const [currentUser, setCurrentUser] = useState(null);
-      const [authChecked, setAuthChecked] = useState(false);
-
-      // Check if auth is enabled and token is valid on mount
       useEffect(() => {
-        fetchJSON("/health").then(h => {
-          if (!h || !h.auth_enabled) {
-            // Auth disabled — skip login
-            setCurrentUser({ role: "TECH_LEAD", display_name: "Anonymous", username: "anonymous", user_id: "anon" });
-            setAuthChecked(true);
-          } else {
-            const token = localStorage.getItem("ipa_token");
-            if (!token) { setAuthChecked(true); return; }
-            fetchJSON("/auth/me").then(u => {
-              setCurrentUser(u);
-              setAuthChecked(true);
-            }).catch(() => {
-              localStorage.removeItem("ipa_token");
-              setAuthChecked(true);
-            });
-          }
-        }).catch(() => setAuthChecked(true));
+        fetchJSON("/system/status").then(s => setAiEnabled(s.ai_enabled)).catch(() => {});
       }, []);
 
-      function handleLogin(user) { setCurrentUser(user); }
-      function handleLogout() {
-        localStorage.removeItem("ipa_token");
-        setCurrentUser(null);
-        setJobId(null); setStrategy(null); setGraph(null); setGroups(null);
-      }
+      // Poll notifications every 30 s
+      useEffect(() => {
+        const poll = () => fetchJSON("/notifications").then(setNotifications).catch(() => {});
+        poll();
+        const id = setInterval(poll, 30000);
+        return () => clearInterval(id);
+      }, []);
+
+      const unreadCount = notifications.filter(n => !readIds.has(n.notif_id)).length;
+
+      const markAllRead = () => {
+        const all = new Set([...readIds, ...notifications.map(n => n.notif_id)]);
+        setReadIds(all);
+        localStorage.setItem("readNotifs", JSON.stringify([...all]));
+      };
 
       const fetchJobData = useCallback(async (id) => {
         setLoading(true);
@@ -1360,86 +2375,116 @@
 
       useEffect(() => () => { if (esRef.current) esRef.current.close(); }, []);
 
-      // ── Auth gate ──
-      if (!authChecked) {
-        return (
-          <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-            <div className="spinner w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full" />
-          </div>
-        );
-      }
-      if (!currentUser) return <LoginPage onLogin={handleLogin} />;
-
-      if (!jobId && tab !== "users") return <StartPanel onJobStarted={handleNewJob} onJobSelected={loadJob} currentUser={currentUser} onLogout={handleLogout} onUserMgmt={() => setTab("users")} />;
-
-      if (tab === "users" && currentUser.role === "TECH_LEAD") {
-        return (
-          <div className="min-h-screen bg-gray-50">
-            <header className="bg-white border-b border-gray-200 px-6 py-4">
-              <div className="flex items-center justify-between">
-                <h1 className="text-xl font-semibold text-gray-900">InformaticaProjectAnalysis</h1>
-                <div className="flex items-center gap-3">
-                  <button onClick={() => setTab("dashboard")} className="text-xs text-gray-400 hover:text-gray-600">← Back</button>
-                  <span className="text-xs text-gray-400 font-medium">{currentUser.display_name || currentUser.username}</span>
-                  <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">{currentUser.role}</span>
-                  <button onClick={handleLogout} className="text-xs text-red-400 hover:text-red-600">Sign out</button>
-                </div>
-              </div>
-            </header>
-            <UserManagement currentUser={currentUser} />
-          </div>
-        );
-      }
+      if (!jobId) return <StartPanel onJobStarted={handleNewJob} onJobSelected={loadJob} />;
 
       if (!analysisReady) return <ProgressScreen progress={progress} />;
 
-      const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph", portfolio: "Portfolio" };
-      const availableTabs = currentUser.role === "DEVELOPER"
-        ? ["dashboard"]
-        : ["dashboard", "groups", "graph", "portfolio"];
+      const tabNames = { dashboard: "Dashboard", groups: "Pattern Groups", graph: "Dependency Graph", recommendations: "⚡ Recommendations", portfolio: "Portfolio", chat: "💬 AI Chat", help: "? Help" };
 
       return (
-        <div className="min-h-screen bg-gray-50">
+        <div className="min-h-screen bg-slate-900">
           {/* Header */}
-          <header className="bg-white border-b border-gray-200 px-6 py-4">
+          <header className="bg-slate-900 border-b border-slate-700 px-6 py-4">
             <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-xl font-semibold text-gray-900">InformaticaProjectAnalysis</h1>
-                <p className="text-sm text-gray-500 mt-0.5">Pre-conversion analysis · Informatica → open code</p>
-              </div>
+              <button onClick={() => { if (esRef.current) esRef.current.close(); setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); setProgress(null); setAnalysisReady(false); }}
+                className="text-left group">
+                <h1 className="text-xl font-bold text-sky-400 group-hover:text-sky-300 transition-colors">InformaticaProjectAnalysis</h1>
+                <p className="text-sm text-slate-400 mt-0.5 group-hover:text-slate-300 transition-colors">Pre-conversion analysis · Informatica → open code</p>
+              </button>
               <div className="flex items-center gap-3">
-                <button onClick={() => { if (esRef.current) esRef.current.close(); setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); setProgress(null); setAnalysisReady(false); setTab("dashboard"); }}
-                  className="text-xs text-gray-400 hover:text-gray-600">← Back</button>
-                <span className="text-xs text-gray-400 font-medium">{currentUser.display_name || currentUser.username}</span>
-                <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">{currentUser.role}</span>
-                {currentUser.role === "TECH_LEAD" && (
-                  <button onClick={() => setTab("users")} className="text-xs text-gray-400 hover:text-gray-600">Users</button>
-                )}
-                <button onClick={handleLogout} className="text-xs text-red-400 hover:text-red-600">Sign out</button>
-                <span className="text-xs text-gray-400">v1.6.0</span>
-                <div className="w-2 h-2 rounded-full bg-green-400" title="Connected" />
+                <button onClick={() => { if (esRef.current) esRef.current.close(); setJobId(null); setStrategy(null); setGraph(null); setGroups(null); setJobStatus(null); setProgress(null); setAnalysisReady(false); }}
+                  className="text-xs text-slate-500 hover:text-slate-300">← Back</button>
+                <span className="text-xs text-slate-600">v1.8.3</span>
+                {/* Notification bell */}
+                <div className="relative">
+                  <button onClick={() => { setNotifOpen(o => !o); if (!notifOpen) markAllRead(); }}
+                    className="relative p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-700 transition-colors">
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
+                        d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+                    </svg>
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-0.5 flex items-center justify-center rounded-full bg-sky-500 text-white text-[10px] font-bold leading-none">
+                        {unreadCount > 9 ? "9+" : unreadCount}
+                      </span>
+                    )}
+                  </button>
+                  {notifOpen && (
+                    <div className="absolute right-0 top-10 w-80 bg-slate-800 border border-slate-600 rounded-xl shadow-2xl z-50 overflow-hidden">
+                      <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-700">
+                        <span className="text-sm font-semibold text-slate-200">Notifications</span>
+                        <button onClick={() => setNotifOpen(false)} className="text-slate-500 hover:text-slate-300 text-lg leading-none">×</button>
+                      </div>
+                      <div className="max-h-80 overflow-y-auto">
+                        {notifications.length === 0 ? (
+                          <p className="text-slate-500 text-sm text-center py-8">No notifications yet</p>
+                        ) : notifications.map(n => {
+                          const icon = n.event === "analysis_complete" ? "🔔"
+                            : n.event === "review_approved" ? "✅"
+                            : n.event === "review_reopened" ? "🔄" : "📋";
+                          const ago = (() => {
+                            const d = Math.floor((Date.now() - new Date(n.created_at)) / 1000);
+                            if (d < 60) return "just now";
+                            if (d < 3600) return `${Math.floor(d/60)}m ago`;
+                            if (d < 86400) return `${Math.floor(d/3600)}h ago`;
+                            return `${Math.floor(d/86400)}d ago`;
+                          })();
+                          return (
+                            <div key={n.notif_id}
+                              className="px-4 py-3 border-b border-slate-700/50 hover:bg-slate-700/40 cursor-pointer"
+                              onClick={() => { loadJob(n.job_id); setNotifOpen(false); }}>
+                              <div className="flex gap-2">
+                                <span className="text-base mt-0.5">{icon}</span>
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-sm font-medium text-slate-200 truncate">{n.title}</p>
+                                  <p className="text-xs text-slate-400 mt-0.5">{n.body}</p>
+                                  <p className="text-xs text-slate-600 mt-1">{ago}</p>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="w-2 h-2 rounded-full bg-green-400 shadow-sm shadow-green-400/50" title="Connected" />
               </div>
             </div>
-            <div className="flex gap-6 mt-4 border-b border-gray-100 -mb-4">
-              {availableTabs.map(t => (
+            <div className="flex gap-6 mt-4 border-b border-slate-700 -mb-4">
+              {["dashboard", "groups", "graph", "recommendations", "chat", "help"].map(t => (
                 <button key={t} onClick={() => setTab(t)}
-                  className={`pb-3 text-sm ${tab === t ? "font-medium text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700"}`}>
+                  className={`pb-3 text-sm ${tab === t ? "font-medium text-sky-400 border-b-2 border-sky-400" : "text-slate-400 hover:text-slate-200"}`}>
                   {tabNames[t]}
                 </button>
               ))}
             </div>
           </header>
 
+          {/* AI disabled banner */}
+          {!aiEnabled && !bannerDismissed && (
+            <div className="bg-amber-900/40 border-b border-amber-700/60 px-6 py-2 flex items-center gap-3">
+              <span className="text-amber-400 text-lg">⚠</span>
+              <span className="text-amber-300 text-sm flex-1">
+                <strong>AI features disabled.</strong> Set the <code className="bg-amber-900/60 px-1 rounded font-mono text-xs">ANTHROPIC_API_KEY</code> environment variable and restart the server to enable AI agents, team chat, and AI-powered group naming.
+              </span>
+              <button onClick={() => setBannerDismissed(true)} className="text-amber-600 hover:text-amber-400 text-lg leading-none">×</button>
+            </div>
+          )}
+
           {loading ? (
             <div className="flex items-center justify-center h-64">
-              <div className="spinner w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full" />
+              <div className="spinner w-8 h-8 border-4 border-slate-600 border-t-sky-400 rounded-full" />
             </div>
           ) : (
             <>
-              {tab === "dashboard" && <Dashboard strategy={strategy} graph={graph} groups={groups} jobId={jobId} jobStatus={jobStatus} onReviewSubmitted={refreshJob} currentUser={currentUser} />}
+              {tab === "dashboard" && <Dashboard strategy={strategy} graph={graph} groups={groups} jobId={jobId} jobStatus={jobStatus} onReviewSubmitted={refreshJob} />}
               {tab === "groups" && <PatternGroupsView groups={groups} jobId={jobId} onGroupsChanged={setGroups} />}
               {tab === "graph" && <DependencyGraphView strategy={strategy} graph={graph} />}
+              {tab === "recommendations" && <RecommendationsView jobId={jobId} />}
               {tab === "portfolio" && <PortfolioView jobId={jobId} />}
+              {tab === "chat" && <ChatView jobId={jobId} jobStatus={jobStatus} />}
+              {tab === "help" && <HelpView />}
             </>
           )}
         </div>
