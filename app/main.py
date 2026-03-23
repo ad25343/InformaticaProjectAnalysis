@@ -414,6 +414,18 @@ def get_strategy_excel(job_id: str):
     )
 
 
+@app.delete("/api/projects/{job_id}")
+def delete_project(job_id: str):
+    """Permanently delete a job and all its data."""
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    deleted = db.delete_job(job_id)
+    if not deleted:
+        raise HTTPException(status_code=500, detail="Failed to delete job")
+    return {"deleted": True, "job_id": job_id}
+
+
 @app.get("/api/projects/{job_id}/groups")
 def get_pattern_groups(job_id: str):
     """Get pattern groups with members."""
@@ -542,6 +554,46 @@ def get_diff_report(job_id: str):
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
     return {"diff_report": job.diff_report}
+
+
+@app.get("/api/projects/{job_id}/recommendations")
+async def get_recommendations(job_id: str, refresh: bool = False):
+    """
+    Get pre-migration recommendations for a job (deterministic + AI).
+    Results are cached in job state after first generation.
+    Pass ?refresh=true to force regeneration (new AI pass).
+    """
+    job = orchestrator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    if job.strategy is None:
+        raise HTTPException(status_code=400, detail="Analysis not complete yet")
+
+    # Serve from cache unless forced refresh
+    if job.recommendations and not refresh:
+        return {
+            "job_id": job_id,
+            "project_name": job.project_name,
+            "recommendation_count": len(job.recommendations),
+            "recommendations": job.recommendations,
+            "cached": True,
+        }
+
+    # Generate, persist, return
+    from app.backend.agents.recommendations_engine import generate_recommendations
+    recs = await generate_recommendations(job)
+
+    state = db.get_job(job_id)["state"]
+    state["recommendations"] = recs
+    db.update_job(job_id, state=state)
+
+    return {
+        "job_id": job_id,
+        "project_name": job.project_name,
+        "recommendation_count": len(recs),
+        "recommendations": recs,
+        "cached": False,
+    }
 
 
 @app.get("/api/projects/{job_id}/anomalies")
